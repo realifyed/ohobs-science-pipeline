@@ -50,6 +50,15 @@ def batch_report(work: Path, identifier: str) -> dict:
         "counts": receipt["counts"],
         "failure_categories": dict(failures),
         "quality": dict(qc),
+        **(
+            {
+                "calibration": receipt["calibration"],
+                "frames": receipt["frames"],
+                "report": receipt["report"],
+            }
+            if "calibration" in receipt
+            else {}
+        ),
         "astrometry": dict(astrometry),
         "integrity": receipt["product_integrity"],
         "worker_timing": {

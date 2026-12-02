@@ -120,6 +120,7 @@ release-output/
 !/docs/commissioning/wheel-smoke.log
 
 # Local repository metadata and private commissioning inputs
+/OSP-BEGINNER-GUIDE.md
 /.osp-git/
 /docs/commissioning/OHOBS_FITS_INVENTORY.csv
 /OSP_Part_2_Payload_Upload.txt

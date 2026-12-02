@@ -18,11 +18,14 @@ CLI input/output paths resolve relative to the shell's working directory.
 | detector.model, readout, full_shape | Descriptive detector identity and full-frame geometry [height, width]; metadata still comes from headers or overrides. |
 | detector.pixel_um, output_bits, manufacturer, sensor, cooling | Instrument description; supply only known values. |
 | detector.gain_e_per_adu, read_noise_e, saturation, linear_max | Measured physical parameters, not acquisition GAIN codes. Require evidence and characterized_settings. Unknown values stay null. |
+| detector.flat_min_signal | Optional measured median flat signal floor after offset subtraction, in the configured image units. Requires characterization evidence and settings. |
 | detector.characterized_settings | Bind evidence to camera, readout, gain, offset, bin_x, bin_y, unit, temperature_min_c and temperature_max_c. |
 | detector.bad_pixels_yx, hot_pixels_yx, dead_pixels_yx | Measured defect coordinates [row, column]. |
 | calibration | Combination method, minimum frames, clipping/bootstrap settings, flat response floor and matching policy. |
 | calibration.detector_keys, optical_keys | Additional FITS header names that must match; missing required headers are errors. |
-| quality | Detection/fit settings and optional acceptance thresholds. Unset thresholds are not invented instrument specifications. |
+| calibration_screen | Batch frame and master screening limits, including minimum usable coverage, maximum saturated and nonlinear fractions, minimum flat signal relative to offset noise, and strict detector characterization. |
+| quality | Detection and fit settings, and acceptance limits for usable stars, FWHM, ellipticity and aligned elongation. Batch defaults and explicit null behavior are described in [quality assessment](quality-assessment.md). |
+| master_dark_id | Optional pinned science dark in the registry. The CLI `--dark` takes precedence. |
 | astrometry | Solver selection, pixel-scale bounds (arcsec/pixel), pointing radius, reference and verification thresholds. |
 | workers, memory_mib, max_input_mib, worker_timeout_s | Worker count, estimated algorithm memory admission budget, input size limit and worker timeout. Allow extra memory for Python, libraries and solver indexes. |
 | overrides | Explicit normalized metadata assertions, recorded along with observed values. |

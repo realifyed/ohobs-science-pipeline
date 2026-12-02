@@ -13,24 +13,12 @@ from time import perf_counter
 from astropy.io import fits
 
 from .astrometry import external_inputs
+from .automatic_calibration import CalibrationPlanner, inventory
 from .config import astrometry_override, load_config
 from .events import Events
-from .ingest import file_signature, open_fits
-from .integrity import digest, identity, object_id, versions
-from .origin import Origin, OriginError, classify_origin, require_workflow
+from .ingest import discover as discover  # noqa: PLC0414
+from .integrity import digest, identity, object_id, read_json, versions, write_json
 from .products import validate_product
-
-EXTENSIONS = {".fits", ".fit", ".fts"}
-
-
-def discover(path: Path):
-    """Yield matching FITS paths without following directory symlinks."""
-    for root, dirs, files in os.walk(path):
-        dirs.sort()
-        for name in sorted(files):
-            file = Path(root) / name
-            if file.suffix.lower() in EXTENSIONS and not file.is_symlink():
-                yield file.resolve()
 
 
 def connect(work: Path) -> sqlite3.Connection:
@@ -70,6 +58,7 @@ def create_job(
     allow_image_upload: bool = False,
 ) -> dict:
     config_path = config_path.resolve(strict=True)
+    config_hash = digest(config_path)
     source = source.resolve(strict=True)
     if not source.is_dir():
         raise ValueError("batch input must be a directory")
@@ -89,46 +78,43 @@ def create_job(
             )
         }
     )
-    if config.work_dir.resolve().is_relative_to(source):
-        raise ValueError("work directory must be outside batch input")
-    # Preflight origin without loading pixel data. Malformed FITS remain isolated by the worker.
-    snapshot = []
-    origins: set[Origin] = set()
-    for path in discover(source):
-        before = file_signature(path)
-        size = before[2]
-        if 0 < size <= config.max_input_mib * 2**20 and size % 2880 == 0:
-            try:
-                with open_fits(path) as hdus:
-                    origins.add(classify_origin(*(h.header for h in hdus)))
-            except OriginError:
-                raise
-            except (OSError, ValueError, fits.VerifyError):
-                pass
-        snapshot.append((str(path), digest(path)))
-        if file_signature(path) != before:
-            raise OriginError("batch input changed during origin preflight")
-    if not snapshot:
+    if config.work_dir.resolve() == source:
+        raise ValueError("work directory and batch input must be different directories")
+    dark = dark if dark is not None else config.master_dark_id
+    snapshot, lights, calibrations, entries = inventory(source, config)
+    if not (snapshot or calibrations or entries):
         raise ValueError("no FITS inputs")
-    if len(origins) > 1:
-        raise OriginError("batch contains mixed data origins or simulator identities")
-    for origin in origins:
-        require_workflow(origin, config.synthetic_test)
-    config_hash = digest(config_path)
+    planner = CalibrationPlanner(config, entries, dry_run)
+    planner.screen(calibrations)
+    calibration_plan = planner.plan(lights, dark, flat)
+    master_actions = calibration_plan.pop("master_actions")
+    if config_hash != digest(config_path):
+        raise ValueError("job configuration changed during planning")
     definition = {
         "input": snapshot,
-        "config": config.model_dump(mode="json"),
+        "config": config.processing_definition(),
         "dark": dark,
         "flat": flat,
-        "registry": _registry_fingerprint(config.work_dir),
+        "calibration_plan": calibration_plan,
         "astrometry_inputs": external_inputs(config.astrometry),
         "astrometry_overrides": overrides,
         "software": versions(),
         "revision": revision,
     }
     job = identity(definition)
+    calibration_plan["master_actions"] = master_actions
     if dry_run:
-        return {"id": job, "count": len(snapshot), "status": "DRY_RUN"}
+        return {
+            "id": job,
+            "count": len(snapshot),
+            "status": "DRY_RUN",
+            "dark_by_path": {
+                path: choice["dark"]
+                for path, choice in calibration_plan["exposures"].items()
+                if "dark" in choice
+            },
+            "calibration": calibration_plan,
+        }
     with closing(connect(config.work_dir)) as db, db:
         db.execute(
             "INSERT OR IGNORE INTO job VALUES (?,?,?,?,?)",
@@ -161,9 +147,35 @@ def _run_worker(
             "--expected-input",
             expected,
         ]
-        for key in ("dark", "flat"):
-            if definition[key]:
-                args.extend(("--" + key, definition[key]))
+        dark = definition.get("dark_by_path", {}).get(path, definition["dark"])
+        flat = definition["flat"]
+        if (plan := definition.get("calibration_plan")) is not None:
+            choice = plan["exposures"].get(path)
+            if choice is None:
+                return "QUARANTINED", {
+                    "state": "QUARANTINED",
+                    "type": "FitsError",
+                    "stage": "ingestion",
+                    "reason": "; ".join(plan["frames"][path]["reasons"]),
+                }
+            if choice["status"] != "READY":
+                return "FAILED", {
+                    "state": "FAILED",
+                    "type": "CalibrationError",
+                    "stage": "calibration",
+                    "reason": choice["reason"],
+                }
+            dark, flat = choice["dark"], choice["flat"]
+            registry = Path(definition["config"]["work_dir"]) / "masters"
+            for identifier in {dark, flat, choice["flat_dark"]}:
+                manifest = registry / object_id(identifier) / "manifest.json"
+                if digest(manifest) != plan["master_manifests"][identifier]:
+                    raise ValueError(f"master manifest changed after batch planning: {identifier}")
+            args.append("--batch-quality")
+        if dark:
+            args.extend(("--dark", dark))
+        if flat:
+            args.extend(("--flat", flat))
         if definition.get("job_id"):
             args.extend(("--job-id", definition["job_id"]))
         overrides = definition.get("astrometry_overrides", {})
@@ -191,6 +203,11 @@ def _run_worker(
         )
         if proc.returncode == 0:
             report = json.loads(proc.stdout)
+            if plan is not None and report.get("path"):
+                qc_path = Path(report["path"]).with_name("qc.json")
+                qc = read_json(qc_path)
+                report["quality_measurements"] = {k: v for k, v in qc.items() if k != "sources"}
+                report["quality_report"] = str(qc_path)
         else:
             lines = proc.stderr.strip().splitlines()
             try:
@@ -228,9 +245,9 @@ def run_job(work: Path, job: str, *, retry: bool = False) -> dict:
                 )
             }
         )
-        if (
-            _registry_fingerprint(work) != definition["registry"]
-            or versions() != definition["software"]
+        if versions() != definition["software"] or (
+            "calibration_plan" not in definition
+            and _registry_fingerprint(work) != definition["registry"]
         ):
             raise ValueError("job master registry or software changed; create a new job")
         if external_inputs(config.astrometry) != definition.get("astrometry_inputs"):
@@ -302,6 +319,12 @@ def run_job(work: Path, job: str, *, retry: bool = False) -> dict:
                                 product_id=report.get("id"),
                             )
             result = job_info(work, job)
+            if "report" in result:
+                path = Path(result["report"])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_suffix(".tmp")
+                write_json(temporary, result)
+                temporary.replace(path)
             events.emit("batch_finished", counts=result["counts"])
             return result
 
@@ -316,14 +339,16 @@ def job_info(work: Path, job: str | None = None, *, verify_products: bool = Fals
                 ]
             }
         job = object_id(job)
+        row = db.execute("SELECT definition FROM job WHERE id=?", (job,)).fetchone()
+        if row is None:
+            raise ValueError(f"unknown job {job}")
+        definition = json.loads(row[0])
         records = [
             {"path": path, "state": state, "outcome": json.loads(outcome) if outcome else None}
             for path, state, outcome in db.execute(
                 "SELECT path,state,outcome FROM task WHERE job=? ORDER BY path", (job,)
             )
         ]
-        if not records:
-            raise ValueError(f"unknown job {job}")
         result = {
             "id": job,
             "counts": {
@@ -332,6 +357,9 @@ def job_info(work: Path, job: str | None = None, *, verify_products: bool = Fals
             },
             "frames": records,
         }
+        if (plan := definition.get("calibration_plan")) is not None:
+            result["calibration"] = plan
+            result["report"] = str(work / "reports" / f"{job}.json")
         if verify_products:
             outcome_counts = {"VERIFIED": 0, "FAILED": 0}
             for record in records:

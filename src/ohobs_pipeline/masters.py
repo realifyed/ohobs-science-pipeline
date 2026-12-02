@@ -14,8 +14,12 @@ from .config import Config
 from .dq import DQ, FATAL, raw_mask
 from .ingest import (
     REQUIRED_SETTINGS,
+    FitsError,
     Frame,
     Image,
+    discover,
+    file_signature,
+    frame_kind,
     inspect_frame,
     open_fits,
     require_calibration_metadata,
@@ -208,6 +212,88 @@ def select_master(
     return matches[0]
 
 
+def configured_dark_frames(config: Config) -> list[Frame]:
+    """Find raw darks in the configured calibration directory."""
+    if config.calibration_dir is None:
+        return []
+    frames = []
+    for path in discover(config.calibration_dir):
+        before = file_signature(path)
+        size = before[2]
+        if not (0 < size <= config.max_input_mib * 2**20 and size % 2880 == 0):
+            continue
+        try:
+            with open_fits(path) as hdus:
+                kind = frame_kind(hdus, config)
+        except (OSError, ValueError, fits.VerifyError):
+            continue
+        if kind == "DARK":
+            frame = inspect_frame(path, config)
+            if frame.signature != before or frame.values["kind"] != "DARK":
+                raise FitsError(f"frame changed during dark discovery: {path}")
+            frames.append(frame)
+    return frames
+
+
+def matching_dark_frames(frame: Frame, config: Config, candidates: list[Frame]) -> list[Frame]:
+    """Return a sufficiently sampled stack matching the science exposure."""
+    require_calibration_metadata(frame, config)
+    detector = detector_key(frame, config)
+    tolerance = config.calibration.temperature_tolerance_c + 1e-12
+    matches: dict[str, Frame] = {}
+    for dark in candidates:
+        temp = dark.values["temp"]
+        if (
+            dark.origin == frame.origin
+            and dark.values["exposure"] == frame.values["exposure"]
+            and temp is not None
+            and abs(temp - frame.values["temp"]) <= tolerance
+        ):
+            require_calibration_metadata(dark, config)
+            if detector_key(dark, config) == detector:
+                matches.setdefault(dark.sha256, dark)
+    return list(matches.values()) if len(matches) >= config.calibration.min_frames else []
+
+
+@dataclass(frozen=True)
+class MasterPlan:
+    frames: list[Frame]
+    definition: dict
+    dependency: Master | None
+
+    @property
+    def id(self) -> str:
+        return identity(self.definition)
+
+    def build(
+        self, config: Config, *, min_usable_fraction: float = 0, screening: str | None = None
+    ) -> Master:
+        return _publish_master(
+            self.frames, config, self.definition, self.dependency, min_usable_fraction, screening
+        )
+
+
+def plan_master(
+    frames: list[Frame],
+    config: Config,
+    *,
+    kind: str | None = None,
+    flat_dark_id: str | None = None,
+    screening_policy: str | None = None,
+) -> MasterPlan:
+    frames = sorted(frames, key=lambda f: f.sha256)
+    definition, dependency = _master_definition(
+        frames, config, kind=kind, flat_dark_id=flat_dark_id
+    )
+    if screening_policy is not None:
+        definition["screening_policy"] = screening_policy
+    return MasterPlan(frames, definition, dependency)
+
+
+def plan_dark(frames: list[Frame], config: Config) -> MasterPlan:
+    return plan_master(frames, config, kind="DARK")
+
+
 def _master_files(temp: Path, shape: tuple[int, int]):
     specifications = {
         "DATA": "float64",
@@ -311,7 +397,13 @@ def build_master(
     paths: list[Path], config: Config, *, flat_dark_id: str | None = None, kind: str | None = None
 ) -> Master:
     """Build a homogeneous master. Role override can explicitly identify dark flats."""
-    frames = sorted((inspect_frame(path, config) for path in paths), key=lambda f: f.sha256)
+    frames = [inspect_frame(path, config) for path in paths]
+    return plan_master(frames, config, flat_dark_id=flat_dark_id, kind=kind).build(config)
+
+
+def _master_definition(
+    frames: list[Frame], config: Config, *, flat_dark_id: str | None = None, kind: str | None = None
+) -> tuple[dict, Master | None]:
     if len(frames) < config.calibration.min_frames:
         raise CalibrationError("insufficient calibration frames")
     for frame in frames:
@@ -348,7 +440,7 @@ def build_master(
         raise CalibrationError("flat-dark does not match every flat exposure")
     if dark and {f.sha256 for f in frames}.intersection(dark.manifest["definition"]["inputs"]):
         raise CalibrationError("flat and flat-dark input samples overlap")
-    payload = {
+    return {
         "kind": role,
         "data_origin": first.origin,
         "detector": detector,
@@ -359,10 +451,22 @@ def build_master(
         "flat_dark": dark.id if dark else None,
         "flat_dark_sha256": dark.manifest["sha256"] if dark else None,
         "estimator": config.calibration.model_dump(mode="json"),
-        "profile": config.detector.model_dump(mode="json"),
+        "profile": config.detector.model_dump(mode="json", exclude={"flat_min_signal"}),
         "overrides": config.overrides,
         "version": versions(),
-    }
+    }, dark
+
+
+def _publish_master(
+    frames: list[Frame],
+    config: Config,
+    payload: dict,
+    dark: Master | None,
+    min_usable_fraction: float,
+    screening: str | None,
+) -> Master:
+    first = frames[0]
+    role = payload["kind"]
     identifier = identity(payload)
     target = config.work_dir / "masters" / identifier
     if target.exists():
@@ -395,6 +499,8 @@ def build_master(
         valid_pixels = int(np.count_nonzero(arrays["DQ"] == 0))
         if not valid_pixels:
             raise CalibrationError("master has no usable pixels")
+        if valid_pixels / np.prod(first.shape) < min_usable_fraction:
+            raise CalibrationError("master usable pixel fraction is below the configured minimum")
         statistics = {
             "valid_pixels": valid_pixels,
             "pixels": int(np.prod(first.shape)),
@@ -419,6 +525,7 @@ def build_master(
                 "normalization": normalization,
                 "statistics": statistics,
                 "frames": [f.manifest() for f in frames],
+                **({"screening_policy": screening} if screening else {}),
             },
         )
     return load_master(config, identifier)

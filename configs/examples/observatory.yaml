@@ -18,14 +18,22 @@ detector:
   read_noise_e: null
   saturation: null
   linear_max: null
+  # flat_min_signal: Supply a measured signal floor in stored image units.
 calibration:
   method: mean
   min_frames: 5
   temperature_tolerance_c: 0
   detector_keys: []
   optical_keys: []
+# calibration_screen:
+#   min_usable_fraction: 0.95
+#   max_saturated_fraction: 0.001
+#   max_nonlinear_fraction: 0.001
+#   min_flat_offset_snr: 5
+#   require_detector_limits: false
 quality:
   profile: GENERAL_SCIENCE
+  # Set max_fwhm_px for the seeing and pixel scale of this setup.
 astrometry:
   backend: astrometry_net
   executable: solve-field

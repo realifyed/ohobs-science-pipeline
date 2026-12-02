@@ -338,6 +338,45 @@
       "title": "Calibration",
       "type": "object"
     },
+    "CalibrationScreen": {
+      "additionalProperties": false,
+      "properties": {
+        "min_usable_fraction": {
+          "default": 0.95,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Min Usable Fraction",
+          "type": "number"
+        },
+        "max_saturated_fraction": {
+          "default": 0.001,
+          "exclusiveMaximum": 1,
+          "minimum": 0,
+          "title": "Max Saturated Fraction",
+          "type": "number"
+        },
+        "max_nonlinear_fraction": {
+          "default": 0.001,
+          "exclusiveMaximum": 1,
+          "minimum": 0,
+          "title": "Max Nonlinear Fraction",
+          "type": "number"
+        },
+        "min_flat_offset_snr": {
+          "default": 5,
+          "minimum": 0,
+          "title": "Min Flat Offset Snr",
+          "type": "number"
+        },
+        "require_detector_limits": {
+          "default": false,
+          "title": "Require Detector Limits",
+          "type": "boolean"
+        }
+      },
+      "title": "CalibrationScreen",
+      "type": "object"
+    },
     "Detector": {
       "additionalProperties": false,
       "properties": {
@@ -504,6 +543,19 @@
           ],
           "default": null,
           "title": "Linear Max"
+        },
+        "flat_min_signal": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flat Min Signal"
         },
         "evidence": {
           "anyOf": [
@@ -869,6 +921,40 @@
           ],
           "default": null,
           "title": "Max Ellipticity"
+        },
+        "max_tracking_coherence": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Tracking Coherence"
+        },
+        "tracking_min_sources": {
+          "default": 5,
+          "minimum": 3,
+          "title": "Tracking Min Sources",
+          "type": "integer"
+        },
+        "tracking_min_fraction": {
+          "default": 0.5,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Tracking Min Fraction",
+          "type": "number"
+        },
+        "tracking_min_ellipticity": {
+          "default": 0.15,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Tracking Min Ellipticity",
+          "type": "number"
         }
       },
       "title": "Quality",
@@ -897,6 +983,9 @@
     },
     "calibration": {
       "$ref": "#/$defs/Calibration"
+    },
+    "calibration_screen": {
+      "$ref": "#/$defs/CalibrationScreen"
     },
     "photon_expectation": {
       "anyOf": [
@@ -960,6 +1049,19 @@
       ],
       "default": null,
       "title": "Calibration Dir"
+    },
+    "master_dark_id": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Master Dark Id"
     },
     "workers": {
       "default": 1,

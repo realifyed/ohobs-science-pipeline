@@ -26,7 +26,7 @@ calibration:
   method: mean
   min_frames: 5
   flat_min_response: 0.1
-  flat_peak_code_fraction_max: null  # Optional input screen. Set from commissioning evidence.
+  flat_peak_code_fraction_max: null  # Batch defaults to 0.99.
   detector_keys: [USBLIMIT, ROWORDER]
 quality:
   profile: GENERAL_SCIENCE

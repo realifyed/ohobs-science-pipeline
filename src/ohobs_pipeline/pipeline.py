@@ -15,7 +15,15 @@ from .dq import characterized
 from .events import Events
 from .ingest import FitsError, inspect_frame
 from .integrity import digest, identity, object_id, publish_directory, versions, write_json
-from .masters import CalibrationError, reference_kind, select_master, verify_flat_lineage
+from .masters import (
+    CalibrationError,
+    configured_dark_frames,
+    matching_dark_frames,
+    plan_dark,
+    reference_kind,
+    select_master,
+    verify_flat_lineage,
+)
 from .products import validate_product, write_science
 from .quality import measure
 from .reduction import apply_calibration
@@ -69,6 +77,7 @@ def reduce_exposure(
     memory_limit_mib: int | None = None,
     expected_input_sha256: str | None = None,
     job_id: str | None = None,
+    batch_quality: bool = False,
 ) -> dict:
     """Match, calibrate, assess and solve an exposure, retaining any science result."""
     if mode not in ("calibrate", "reduce"):
@@ -77,6 +86,8 @@ def reduce_exposure(
         object_id(job_id)
     if expected_input_sha256 is not None:
         object_id(expected_input_sha256)
+    if batch_quality:
+        config = config.model_copy(update={"quality": config.quality.for_batch()})
     events = (
         None
         if dry_run
@@ -97,6 +108,7 @@ def reduce_exposure(
             revision=revision,
             memory_limit_mib=memory_limit_mib,
             expected_input_sha256=expected_input_sha256,
+            from_batch=job_id is not None,
             events=events,
         )
         if events is not None:
@@ -124,6 +136,7 @@ def _reduce(
     revision,
     memory_limit_mib,
     expected_input_sha256,
+    from_batch,
     events,
 ):
     history = History(events=events)
@@ -137,9 +150,29 @@ def _reduce(
     if frame.values["kind"] != "LIGHT":
         raise CalibrationError("science reduction requires a LIGHT exposure")
     role = reference_kind(config)
-    dark = select_master(frame, config, role, dark_id)
+    dark_id = dark_id if dark_id is not None else config.master_dark_id
+    automatic = []
+    if role == "DARK" and dark_id is None and not from_batch:
+        automatic = matching_dark_frames(frame, config, configured_dark_frames(config))
+    plan = plan_dark(automatic, config) if automatic else None
+    if plan is None:
+        dark = select_master(frame, config, role, dark_id)
+    elif not dry_run:
+        dark = plan.build(config)
+    elif (config.work_dir / "masters" / plan.id).is_dir():
+        dark = select_master(frame, config, role, plan.id)
+    else:
+        dark = None
     flat = select_master(frame, config, "FLAT", flat_id)
     verify_flat_lineage(flat, config)
+    if dark is None:
+        assert plan is not None
+        return {
+            "status": "DRY_RUN",
+            "input_sha256": frame.sha256,
+            "dark_build": {"id": plan.id, "frames": len(plan.frames)},
+            "flat": flat.id,
+        }
     fd = flat.manifest["definition"]
     resolved = {
         "dark": {"id": dark.id, "sha256": dark.manifest["sha256"], "kind": role},
@@ -155,7 +188,7 @@ def _reduce(
         if memory_limit_mib is None
         else Config.model_validate({**config.model_dump(), "memory_mib": memory_limit_mib})
     )
-    cfg = config.model_dump(mode="json")
+    cfg = config.processing_definition()
     external = astrometry.external_inputs(config.astrometry) if mode == "reduce" else {}
     expectation_sha = (
         digest(config.photon_expectation) if config.photon_expectation is not None else None

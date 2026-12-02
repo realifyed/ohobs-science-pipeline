@@ -29,6 +29,7 @@ class Detector(Settings):
     read_noise_e: float | None = Field(None, ge=0)
     saturation: float | None = None
     linear_max: float | None = None
+    flat_min_signal: float | None = Field(None, gt=0)
     evidence: str | None = None
     # Each assertion binds the characterization to observed detector settings.
     characterized_settings: dict[str, str | FiniteFloat] = Field(default_factory=dict)
@@ -38,7 +39,13 @@ class Detector(Settings):
 
     @model_validator(mode="after")
     def evidence_required(self):
-        parameters = (self.gain_e_per_adu, self.read_noise_e, self.saturation, self.linear_max)
+        parameters = (
+            self.gain_e_per_adu,
+            self.read_noise_e,
+            self.saturation,
+            self.linear_max,
+            self.flat_min_signal,
+        )
         if any(x is not None for x in parameters):
             keys = {
                 "camera",
@@ -97,6 +104,14 @@ class Calibration(Settings):
         return self
 
 
+class CalibrationScreen(Settings):
+    min_usable_fraction: float = Field(0.95, gt=0, le=1)
+    max_saturated_fraction: float = Field(0.001, ge=0, lt=1)
+    max_nonlinear_fraction: float = Field(0.001, ge=0, lt=1)
+    min_flat_offset_snr: float = Field(5, ge=0)
+    require_detector_limits: bool = False
+
+
 class Quality(Settings):
     profile: Literal["GENERAL_SCIENCE", "PRECISION_PHOTOMETRY", "ASTROMETRY"] = "GENERAL_SCIENCE"
     threshold_sigma: float = Field(6, gt=0)
@@ -109,6 +124,22 @@ class Quality(Settings):
     warn_fwhm_px: float | None = Field(None, gt=0)
     cosmic_candidate_sigma: float | None = Field(None, ge=5)
     max_ellipticity: float | None = Field(None, ge=0, lt=1)
+    max_tracking_coherence: float | None = Field(None, gt=0, le=1)
+    tracking_min_sources: int = Field(5, ge=3)
+    tracking_min_fraction: float = Field(0.5, gt=0, le=1)
+    tracking_min_ellipticity: float = Field(0.15, gt=0, lt=1)
+
+    def for_batch(self) -> "Quality":
+        defaults = {
+            "min_sources": 5,
+            "max_ellipticity": 0.5,
+            # A fitted width near the edge of the window needs review.
+            "max_fwhm_px": float(self.fit_radius),
+            "max_tracking_coherence": 0.85,
+        }
+        return self.model_copy(
+            update={k: v for k, v in defaults.items() if k not in self.model_fields_set}
+        )
 
 
 Backend = Literal["astrometry_net", "ansvr", "ansvr_http", "local", "online", "auto"]
@@ -253,6 +284,9 @@ class Config(Settings):
     synthetic_test: bool = Field(False, strict=True)
     detector: Detector = Field(default_factory=lambda: Detector.model_validate({}))
     calibration: Calibration = Field(default_factory=lambda: Calibration.model_validate({}))
+    calibration_screen: CalibrationScreen = Field(
+        default_factory=lambda: CalibrationScreen.model_validate({})
+    )
     photon_expectation: Path | None = None
     photon_expectation_evidence: str | None = None
     quality: Quality = Field(default_factory=lambda: Quality.model_validate({}))
@@ -260,6 +294,7 @@ class Config(Settings):
     work_dir: Path = Path("osp-work")
     raw_dir: Path | None = None
     calibration_dir: Path | None = None
+    master_dark_id: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
     workers: int = Field(1, ge=1)
     memory_mib: int = Field(1024, ge=16)
     max_input_mib: int = Field(1024, ge=1)
@@ -274,6 +309,8 @@ class Config(Settings):
         unknown = set(self.overrides) - FIELDS.keys()
         if unknown:
             raise ValueError(f"unsupported overrides: {sorted(unknown)}")
+        if self.master_dark_id and self.calibration.bias_only_max_exposure_s is not None:
+            raise ValueError("master_dark_id requires matched-dark calibration")
         if bool(self.photon_expectation) != bool(
             self.photon_expectation_evidence and self.photon_expectation_evidence.strip()
         ):
@@ -281,6 +318,25 @@ class Config(Settings):
                 "independent photon expectation path and evidence must both be supplied"
             )
         return self
+
+    def processing_definition(self) -> dict:
+        """Keep existing identities for manual reductions with default new settings."""
+        definition = self.model_dump(mode="json")
+        if self.master_dark_id is None:
+            definition.pop("master_dark_id")
+        if self.detector.flat_min_signal is None:
+            definition["detector"].pop("flat_min_signal")
+        if not self.calibration_screen.model_fields_set:
+            definition.pop("calibration_screen")
+        for field in (
+            "max_tracking_coherence",
+            "tracking_min_sources",
+            "tracking_min_fraction",
+            "tracking_min_ellipticity",
+        ):
+            if field not in self.quality.model_fields_set:
+                definition["quality"].pop(field)
+        return definition
 
 
 def load_config(path: Path) -> Config:

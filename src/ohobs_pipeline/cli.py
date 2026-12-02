@@ -19,9 +19,9 @@ from .characterization import characterize
 from .config import BACKENDS, astrometry_override, load_config
 from .diagnostics import readiness
 from .dq import characterized, raw_mask
-from .ingest import FitsError, inspect_frame
+from .ingest import FitsError, discover, inspect_frame
 from .integrity import digest, read_json, versions, write_json
-from .jobs import create_job, discover, job_info, run_job
+from .jobs import create_job, job_info, run_job
 from .masters import build_master, list_masters, load_master
 from .pipeline import reduce_exposure
 from .products import read_calibrated, validate_product
@@ -80,6 +80,7 @@ def _reduce(args):
         memory_limit_mib=worker_budget,
         expected_input_sha256=args.expected_input,
         job_id=args.job_id,
+        batch_quality=args.batch_quality,
     )
 
 
@@ -409,6 +410,7 @@ def parser() -> argparse.ArgumentParser:
         stage.add_argument("--memory-limit", type=int, help=argparse.SUPPRESS)
         stage.add_argument("--expected-input", help=argparse.SUPPRESS)
         stage.add_argument("--job-id", help=argparse.SUPPRESS)
+        stage.add_argument("--batch-quality", action="store_true", help=argparse.SUPPRESS)
         stage.set_defaults(run=_reduce)
     qc = configured(commands.add_parser("qc"))
     qc.add_argument("input", type=Path)

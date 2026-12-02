@@ -1,5 +1,22 @@
 # First observational reduction
 
+## Automatic batch
+
+Place your observational FITS in the input tree, including the darks, flats and
+capped exposures at the flat exposure times. Set the camera and optical
+metadata in the FITS headers or use supported, evidenced YAML overrides. A
+separate calibration directory can be configured in the YAML.
+
+```sh
+osp config validate --config observatory.yaml
+osp batch --input observations --config observatory.yaml
+```
+
+The batch receipt contains the JSON report path, calibration decisions,
+quality outcomes and science FITS paths. See [batch processing](../user-guide/batch-processing.md).
+
+## Manual master preparation and single exposure
+
 Use a working directory with observatory.yaml, observations/light.fits and
 calibration/{dark,flat-dark,flat}/. Copy the generic YAML to this root and
 configure it for the actual acquisition settings. Separate flat sets by filter

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -54,17 +55,37 @@ REQUIRED_SETTINGS = (
 NUMERIC = {"gain", "offset", "temp", "exposure", "bin_x", "bin_y", "roi_x", "roi_y"}
 KINDS = {
     "LIGHT": "LIGHT",
+    "LIGHT_FRAME": "LIGHT",
     "OBJECT": "LIGHT",
     "SCIENCE": "LIGHT",
     "DARK": "DARK",
+    "DARK_FRAME": "DARK",
     "FLAT": "FLAT",
+    "FLAT_FRAME": "FLAT",
     "FLAT_DARK": "FLAT_DARK",
     "DARK_FLAT": "FLAT_DARK",
     "DARKFLAT": "FLAT_DARK",
     "FLATDARK": "FLAT_DARK",
+    "DARK_FLAT_FRAME": "FLAT_DARK",
+    "FLAT_DARK_FRAME": "FLAT_DARK",
     "BIAS": "BIAS",
+    "BIAS_FRAME": "BIAS",
     "ZERO": "BIAS",
 }
+
+
+def discover(path: Path, *, exclude: Path | None = None) -> Iterator[Path]:
+    """Yield FITS paths without following directory symlinks."""
+    if exclude is not None and path.resolve() == exclude:
+        return
+    for root, dirs, files in os.walk(path):
+        dirs.sort()
+        if exclude is not None:
+            dirs[:] = [name for name in dirs if (Path(root) / name).resolve() != exclude]
+        for name in sorted(files):
+            file = Path(root) / name
+            if file.suffix.lower() in {".fits", ".fit", ".fts"} and not file.is_symlink():
+                yield file.resolve()
 
 
 @dataclass(frozen=True)
@@ -157,6 +178,51 @@ def file_signature(path: Path) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _image_indices(hdus: fits.HDUList) -> list[int]:
+    return [
+        i
+        for i, hdu in enumerate(hdus)
+        if type(hdu) in (fits.PrimaryHDU, fits.ImageHDU) and hdu.header.get("NAXIS") == 2
+    ]
+
+
+def _image_header(hdus: fits.HDUList, index: int) -> fits.Header:
+    header = hdus[index].header.copy()
+    if index:
+        for card in hdus[0].header.cards:
+            if (
+                card.keyword not in header
+                and card.keyword
+                not in {"SIMPLE", "BITPIX", "NAXIS", "EXTEND", "CHECKSUM", "DATASUM"}
+                and not card.keyword.startswith("NAXIS")
+            ):
+                header.append(card)
+    return header
+
+
+def _normalize_kind(value) -> str:
+    kind = _kind_key(value)
+    if kind not in KINDS:
+        raise FitsError(f"unrecognized frame type: {kind}")
+    return KINDS[kind]
+
+
+def _kind_key(value) -> str:
+    return str(value).strip().upper().replace("-", "_").replace(" ", "_")
+
+
+def frame_kind(hdus: fits.HDUList, config: Config) -> str | None:
+    """Read the declared raw frame kind for discovery before full validation."""
+    indices = _image_indices(hdus)
+    if len(indices) != 1:
+        return None
+    header = _image_header(hdus, indices[0])
+    value = config.overrides.get("kind")
+    if value is None:
+        value = next((header[key] for key in FIELDS["kind"] if header.get(key, "") != ""), None)
+    return _normalize_kind(value) if value is not None and str(value).strip() else None
+
+
 def _normalized(header: fits.Header, config: Config | None, shape: tuple[int, int]):
     values: dict[str, Any] = {}
     sources: dict[str, Any] = {}
@@ -188,10 +254,15 @@ def _normalized(header: fits.Header, config: Config | None, shape: tuple[int, in
         values[key] = value
         sources[key] = {"selected": "operator" if overridden else source, "observed": observed}
     if values["kind"] is not None:
-        kind = str(values["kind"]).upper().replace("-", "_").replace(" ", "_")
-        if kind not in KINDS:
-            raise FitsError(f"unrecognized frame type: {kind}")
-        values["kind"] = KINDS[kind]
+        values["kind"] = _normalize_kind(values["kind"])
+        if config is None or "kind" not in config.overrides:
+            declared = {
+                KINDS[key]
+                for label in sources["kind"]["observed"].values()
+                if (key := _kind_key(label)) in KINDS
+            }
+            if len(declared) > 1:
+                raise FitsError("IMAGETYP and OBSTYPE disagree")
     if values["unit"] is not None:
         values["unit"] = {
             "adu": "adu",
@@ -284,11 +355,7 @@ def inspect_frame(path: Path, config: Config | None = None) -> Frame:
                         raise FitsError("FITS CHECKSUM mismatch")
                     if "DATASUM" in hdu.header and hdu.verify_datasum() != 1:
                         raise FitsError("FITS DATASUM mismatch")
-                indices = [
-                    i
-                    for i, h in enumerate(hdus)
-                    if type(h) in (fits.PrimaryHDU, fits.ImageHDU) and h.header.get("NAXIS") == 2
-                ]
+                indices = _image_indices(hdus)
                 if len(indices) != 1:
                     raise FitsError("expected exactly one uncompressed two-dimensional image HDU")
                 index = indices[0]
@@ -299,16 +366,7 @@ def inspect_frame(path: Path, config: Config | None = None) -> Frame:
                 shape = (hdu.header["NAXIS2"], hdu.header["NAXIS1"])
                 if min(shape) < 1:
                     raise FitsError("empty image")
-                header = hdu.header.copy()
-                if index:
-                    for card in hdus[0].header.cards:
-                        if (
-                            card.keyword not in header
-                            and card.keyword
-                            not in {"SIMPLE", "BITPIX", "NAXIS", "EXTEND", "CHECKSUM", "DATASUM"}
-                            and not card.keyword.startswith("NAXIS")
-                        ):
-                            header.append(card)
+                header = _image_header(hdus, index)
                 origin = classify_origin(*(h.header for h in hdus))
                 values, sources = _normalized(header, config, shape)
                 if header.get("BAYERPAT"):

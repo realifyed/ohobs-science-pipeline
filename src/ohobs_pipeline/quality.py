@@ -105,7 +105,22 @@ def measure(image: Calibrated, settings: Quality, saturation_known: bool = False
     """Return a versioned report and isolated PSF candidates in zero-based pixels."""
     data = image.science
     valid = np.isfinite(data) & (image.dq == 0)
-    background, rms, grid, tile_rms = _background(data, valid, settings.box)
+    try:
+        background, rms, grid, tile_rms = _background(data, valid, settings.box)
+    except ValueError as exc:
+        if settings.min_sources is None:
+            raise
+        return {
+            "schema_version": 1,
+            "profile": settings.profile,
+            "status": "FAIL",
+            "reasons": [str(exc), "source count below minimum"],
+            "source_count": 0,
+            "fwhm_px": None,
+            "ellipticity": None,
+            "tracking_indicator": None,
+            "sources": [],
+        }, []
     residual = np.where(valid, data - background, -np.inf)
     r = settings.fit_radius
     safe = ~maximum_filter(~valid, size=2 * r + 1, mode="nearest")
@@ -138,6 +153,17 @@ def measure(image: Calibrated, settings: Quality, saturation_known: bool = False
     snrs = [s.snr for s in sources if s.snr is not None]
     median_fwhm = float(np.median(fwhms)) if fwhms else None
     median_ell = float(np.median(ell)) if ell else None
+    elongated = [s for s in sources if s.ellipticity >= settings.tracking_min_ellipticity]
+    axial = (
+        np.mean(np.exp(2j * np.radians([s.angle_deg for s in elongated]))) if elongated else None
+    )
+    coherence = float(abs(axial)) if axial is not None else None
+    tracking_fraction = len(elongated) / len(sources) if sources else 0.0
+    tracking_evaluated = (
+        settings.max_tracking_coherence is not None
+        and len(elongated) >= settings.tracking_min_sources
+        and tracking_fraction >= settings.tracking_min_fraction
+    )
     reasons = []
     limits = [
         (len(sources), settings.min_sources, "source count below minimum", False),
@@ -151,13 +177,20 @@ def measure(image: Calibrated, settings: Quality, saturation_known: bool = False
                 unavailable.append(reason)
             elif (value > limit) if upper else (value < limit):
                 reasons.append(reason)
+    if (
+        tracking_evaluated
+        and coherence is not None
+        and settings.max_tracking_coherence is not None
+        and coherence > settings.max_tracking_coherence
+    ):
+        reasons.append("aligned elongation suggests poor tracking")
     status = (
         "FAIL"
         if reasons
         else "NOT_EVALUATED"
         if unavailable
         else "PASS"
-        if any(limit is not None for _, limit, _, _ in limits)
+        if tracking_evaluated or any(limit is not None for _, limit, _, _ in limits)
         else "NOT_EVALUATED"
     )
     if (
@@ -168,10 +201,6 @@ def measure(image: Calibrated, settings: Quality, saturation_known: bool = False
     ):
         status = "WARN"
         reasons.append("FWHM above configured advisory limit")
-    elongated = [s for s in sources if s.ellipticity >= 0.15]
-    axial = (
-        np.mean(np.exp(2j * np.radians([s.angle_deg for s in elongated]))) if elongated else None
-    )
     # Fit a plane to coarse background levels. Extended emission can drive this metric.
     gy, gx = np.indices(grid.shape, dtype=float)
     finite = np.isfinite(grid)
@@ -221,8 +250,10 @@ def measure(image: Calibrated, settings: Quality, saturation_known: bool = False
         "ellipticity": median_ell,
         "tracking_indicator": {
             "population": len(elongated),
-            "axial_coherence": float(abs(axial)) if axial is not None else None,
+            "fraction_of_sources": tracking_fraction,
+            "axial_coherence": coherence,
             "axis_deg": float(np.degrees(np.angle(axial)) / 2 % 180) if axial is not None else None,
+            "threshold_evaluated": tracking_evaluated,
             "interpretation": "Elongation can also reflect optics or the atmosphere.",
         },
         "median_psf_sharpness_px_inv": float(1 / median_fwhm) if median_fwhm else None,
