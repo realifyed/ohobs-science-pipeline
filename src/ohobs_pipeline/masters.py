@@ -11,8 +11,10 @@ from astropy.io import fits
 
 from .combination import combine
 from .config import Config
+from .detector_profile import load_profile
 from .dq import DQ, FATAL, raw_mask
 from .flat_normalization import mean_model
+from .flat_offsets import FlatOffset, detector_aware
 from .ingest import (
     REQUIRED_SETTINGS,
     FitsError,
@@ -35,6 +37,7 @@ from .integrity import (
     write_json,
 )
 from .origin import Origin, classify_origin, stamp_origin
+from .practical_dark import STRATEGY, UNVALIDATED, PracticalDark, approximate
 
 
 class CalibrationError(ValueError):
@@ -193,6 +196,99 @@ def verify_flat_lineage(flat: Master, config: Config) -> Master:
     return dependency
 
 
+def flat_dependencies(flat: Master, config: Config) -> tuple[list[Master], set[str]]:
+    """Validate each recorded correction and return all transitive sample hashes."""
+    definition = flat.manifest["definition"]
+    if "flat_offsets" not in definition:
+        dependency = verify_flat_lineage(flat, config)
+        return [dependency], set(dependency.manifest["definition"]["inputs"])
+    if not detector_aware(config):
+        raise CalibrationError("master requires detector-aware flat calibration policy")
+    records = definition["flat_offsets"]
+    if approximate(definition) and (
+        config.calibration.flat_strategy != "practical"
+        or definition.get("calibration_validation") != UNVALIDATED
+    ):
+        raise CalibrationError("unvalidated flat requires explicitly enabled practical calibration")
+    frames = flat.manifest["frames"]
+    if set(records) != set(definition["inputs"]) or (
+        [f["sha256"] for f in frames] != definition["inputs"]
+    ):
+        raise CalibrationError("flat offset lineage does not cover all input frames")
+    masters: dict[str, Master] = {}
+    profiles = {}
+    if any("profile_id" in row for row in records.values()):
+        for path in config.calibration.detector_profiles:
+            loaded = load_profile(path)
+            profiles[loaded.id] = loaded
+    used: set[str] = set()
+    models: dict[str, PracticalDark] = {}
+    for frame in frames:
+        row = records[frame["sha256"]]
+        metadata = frame["metadata"]
+        exposure, temp = metadata["exposure"], metadata["temp"]
+        if exposure != row["exposure_s"]:
+            raise CalibrationError("flat offset lineage exposure mismatch")
+        if row["strategy"] == "matched":
+            key = row["master_id"]
+            if key not in masters:
+                masters[key] = load_master(config, key)
+            master = masters[key]
+            dark = master.manifest["definition"]
+            if (
+                dark["kind"] != "FLAT_DARK"
+                or dark["exposure"] != exposure
+                or dark["detector"] != definition["detector"]
+                or master_origin(master) != master_origin(flat)
+                or master.manifest["sha256"] != row["sha256"]
+                or any(
+                    abs(t - temp) > config.calibration.temperature_tolerance_c + 1e-12
+                    for t in dark["temperature_range"]
+                )
+            ):
+                raise CalibrationError("matched flat reference violates current matching policy")
+            used.update(dark["inputs"])
+        elif row["strategy"] == STRATEGY:
+            key = row["model_id"]
+            if key not in models:
+                basis = []
+                for record in row["basis"]:
+                    identifier = record["id"]
+                    if identifier not in masters:
+                        masters[identifier] = load_master(config, identifier)
+                    basis.append(masters[identifier])
+                models[key] = PracticalDark(tuple(basis))
+            model = models[key]
+            if not model.compatible(
+                exposure, temp, definition["detector"], master_origin(flat), config
+            ) or row != model.record(exposure):
+                raise CalibrationError("unvalidated flat dark model violates compatibility")
+            used.update(model.samples)
+        else:
+            profile = profiles.get(row["profile_id"])
+            if profile is None:
+                raise CalibrationError("flat's validated detector profile is missing or changed")
+            evidence = profile.evidence
+            check = evidence.validation.get(row["strategy"])
+            if (
+                check is None
+                or not check.passes(evidence.budget)
+                or evidence.mode != "single"
+                or row != FlatOffset(row["strategy"], exposure, profile=profile).definition()
+                or not check.exposures_s[0] <= exposure <= check.exposures_s[-1]
+                or evidence.temperature_c != temp
+                or evidence.origin != master_origin(flat)
+                or evidence.detector != definition["detector"]
+                or evidence.optics != definition["optics"]
+                or frame["metadata_sources"]["camera"]["selected"] not in ("CAMERAID", "operator")
+            ):
+                raise CalibrationError("detector profile violates current matching policy")
+            used.update(profile.samples)
+    if used.intersection(definition["inputs"]):
+        raise CalibrationError("flat and its offset correction share raw samples")
+    return list(masters.values()), used
+
+
 def select_master(
     frame: Frame,
     config: Config,
@@ -265,6 +361,7 @@ class MasterPlan:
     frames: list[Frame]
     definition: dict
     dependency: Master | None
+    offsets: dict[str, FlatOffset] | None = None
 
     @property
     def id(self) -> str:
@@ -274,7 +371,13 @@ class MasterPlan:
         self, config: Config, *, min_usable_fraction: float = 0, screening: str | None = None
     ) -> Master:
         return _publish_master(
-            self.frames, config, self.definition, self.dependency, min_usable_fraction, screening
+            self.frames,
+            config,
+            self.definition,
+            self.dependency,
+            min_usable_fraction,
+            screening,
+            self.offsets,
         )
 
 
@@ -285,14 +388,15 @@ def plan_master(
     kind: str | None = None,
     flat_dark_id: str | None = None,
     screening_policy: str | None = None,
+    flat_offsets: dict[str, FlatOffset] | None = None,
 ) -> MasterPlan:
     frames = sorted(frames, key=lambda f: f.sha256)
     definition, dependency = _master_definition(
-        frames, config, kind=kind, flat_dark_id=flat_dark_id
+        frames, config, kind=kind, flat_dark_id=flat_dark_id, flat_offsets=flat_offsets
     )
     if screening_policy is not None:
         definition["screening_policy"] = screening_policy
-    return MasterPlan(frames, definition, dependency)
+    return MasterPlan(frames, definition, dependency, flat_offsets)
 
 
 def plan_dark(frames: list[Frame], config: Config) -> MasterPlan:
@@ -377,11 +481,98 @@ def _populate(arrays, frames: list[Frame], config: Config, flat_dark: Master | N
             raise CalibrationError("flat peak-code occupancy exceeds configured limit: " + names)
 
 
+def _populate_normalized(
+    arrays, frames: list[Frame], config: Config, offsets: dict[str, FlatOffset]
+):
+    from .calibration_screen import _tiles, screen_flat, screen_raw
+    from .flat_offsets import validate_flat_signal
+
+    if config.calibration.flat_normalization != "median":
+        raise CalibrationError(
+            "per-flat normalization currently requires the conditional median model"
+        )
+    scales = {}
+    input_hashes = set(offsets)
+    for frame in frames:
+        offset = offsets[frame.sha256]
+        if offset.exposure != frame.values["exposure"] or input_hashes & offset.samples:
+            raise CalibrationError("flat offset does not match exposure or has overlapping data")
+        if offset.profile is not None:
+            if not offset.profile.eligible(
+                offset.strategy, frame, detector_key(frame, config), optical_key(frame, config)
+            ):
+                raise CalibrationError("flat's detector profile is inapplicable")
+        elif offset.practical is not None:
+            if not offset.practical.compatible(
+                offset.exposure,
+                frame.values["temp"],
+                detector_key(frame, config),
+                frame.origin,
+                config,
+            ):
+                raise CalibrationError("flat's practical dark model is incompatible")
+        elif offset.master is None or not compatible(offset.master, frame, config, "FLAT_DARK"):
+            raise CalibrationError("flat's matched dark is incompatible")
+        scale = offset.screened_scale if offset.practical is not None else None
+        with frame.image() as image, offset.images() as ref:
+            if scale is None:
+                _, reasons = screen_raw(frame, config)
+                if reasons:
+                    raise CalibrationError(f"{frame.path.name}: " + "; ".join(reasons))
+                metrics, reasons = screen_flat(frame, config, ref, None)
+                reasons.extend(validate_flat_signal(offset, metrics))
+                if reasons:
+                    raise CalibrationError(f"{frame.path.name}: " + "; ".join(reasons))
+                scale = metrics["offset_corrected_median"]
+            if scale is None or not np.isfinite(scale) or scale <= 0:
+                raise CalibrationError("flat normalization must be positive and finite")
+            scales[frame.sha256] = scale
+            for start, stop in _tiles(frame.shape):
+                rows = slice(start, stop)
+                raw = image.rows(start, stop)
+                normalized = (raw - ref["DATA"].rows(start, stop)) / scale
+                variance = ref["VAR"].rows(start, stop)
+                good = (
+                    ((raw_mask(raw, frame, config, start) & FATAL) == 0)
+                    & (ref["DQ"].rows(start, stop) == 0)
+                    & np.isfinite(normalized)
+                    & np.isfinite(variance)
+                    & (variance >= 0)
+                )
+                mean, count = arrays["DATA"][rows], arrays["COUNT"][rows]
+                count += good
+                difference = np.where(good, normalized - mean, 0)
+                mean += difference / np.maximum(count, 1)
+                arrays["TEMPVAR"][rows] += difference * np.where(good, normalized - mean, 0)
+                arrays["VAR"][rows] += np.where(good, np.sqrt(np.maximum(variance, 0)) / scale, 0)
+                arrays["REJECT"][rows] += ~good
+    for start, stop in _tiles(frames[0].shape):
+        rows = slice(start, stop)
+        count = arrays["COUNT"][rows]
+        good = count >= config.calibration.min_frames
+        temporal = arrays["TEMPVAR"][rows] / np.maximum(count - 1, 1)
+        # Conditional on per-frame scales. Sum standard uncertainties before
+        # squaring to upper-bound any shared reference covariance per pixel.
+        variance = (temporal + arrays["VAR"][rows] ** 2 / np.maximum(count, 1)) / np.maximum(
+            count, 1
+        )
+        arrays["TEMPVAR"][rows] = np.where(good, temporal, np.nan)
+        arrays["VAR"][rows] = np.where(good, variance, np.nan)
+        arrays["DATA"][rows][~good] = np.nan
+        arrays["DQ"][rows][~good] |= int(DQ.CALIBRATION_SUSPECT)
+    return scales
+
+
 def _write_master(path: Path, arrays, definition: dict, normalization_model: dict | None):
     primary = fits.PrimaryHDU()
     primary.header["OSPSCHM"] = 1
     primary.header["DQVER"] = 1
     primary.header["CALTYPE"] = definition["kind"]
+    if "flat_offsets" in definition:
+        primary.header["FLATCAL"] = "PER-FLAT"
+    if approximate(definition):
+        primary.header["CALVALID"] = UNVALIDATED
+        primary.header.add_history("Practical flat calibration uses an unvalidated dark model.")
     if normalization_model is not None:
         primary.header["FLATNORM"] = "MEAN"
         primary.header["NORMN"] = normalization_model["pixel_count"]
@@ -392,7 +583,7 @@ def _write_master(path: Path, arrays, definition: dict, normalization_model: dic
         "DATA": "1" if definition["kind"] == "FLAT" else unit,
         "VAR": "1" if definition["kind"] == "FLAT" else unit + "2",
         "CONDVAR": "1",
-        "TEMPVAR": unit + "2",
+        "TEMPVAR": "1" if "flat_offsets" in definition else unit + "2",
     }
     extensions = []
     for name, data in arrays.items():
@@ -412,7 +603,12 @@ def build_master(
 
 
 def _master_definition(
-    frames: list[Frame], config: Config, *, flat_dark_id: str | None = None, kind: str | None = None
+    frames: list[Frame],
+    config: Config,
+    *,
+    flat_dark_id: str | None = None,
+    kind: str | None = None,
+    flat_offsets: dict[str, FlatOffset] | None = None,
 ) -> tuple[dict, Master | None]:
     if len(frames) < config.calibration.min_frames:
         raise CalibrationError("insufficient calibration frames")
@@ -437,7 +633,7 @@ def _master_definition(
         f.values["kind"] != observed
         or f.origin != first.origin
         or detector_key(f, config) != detector
-        or f.values["exposure"] != exposure
+        or (flat_offsets is None and f.values["exposure"] != exposure)
         or (optics is not None and optical_key(f, config) != optics)
         for f in frames
     ):
@@ -445,7 +641,18 @@ def _master_definition(
     if flat_dark_id and role != "FLAT":
         raise CalibrationError("flat-dark input is only used when building a flat")
     correction = "BIAS" if reference_kind(config) == "BIAS" else "FLAT_DARK"
-    dark = select_master(first, config, correction, flat_dark_id) if role == "FLAT" else None
+    if flat_offsets is not None and (
+        role != "FLAT"
+        or flat_dark_id is not None
+        or not detector_aware(config)
+        or set(flat_offsets) != {f.sha256 for f in frames}
+    ):
+        raise CalibrationError("per-flat corrections must cover every flat")
+    dark = (
+        select_master(first, config, correction, flat_dark_id)
+        if role == "FLAT" and flat_offsets is None
+        else None
+    )
     if dark and any(not compatible(dark, f, config, correction) for f in frames):
         raise CalibrationError("flat-dark does not match every flat exposure")
     if dark and {f.sha256 for f in frames}.intersection(dark.manifest["definition"]["inputs"]):
@@ -460,11 +667,18 @@ def _master_definition(
         "inputs": [f.sha256 for f in frames],
         "flat_dark": dark.id if dark else None,
         "flat_dark_sha256": dark.manifest["sha256"] if dark else None,
-        "estimator": config.calibration.model_dump(
-            mode="json",
-            exclude={"flat_normalization"}
-            if config.calibration.flat_normalization == "median"
-            else None,
+        "estimator": config.calibration.estimator_definition(),
+        **(
+            {
+                "flat_offsets": {key: offset.definition() for key, offset in flat_offsets.items()},
+                "exposure_range": [
+                    min(f.values["exposure"] for f in frames),
+                    max(f.values["exposure"] for f in frames),
+                ],
+                "exposure": None,
+            }
+            if flat_offsets is not None
+            else {}
         ),
         "profile": config.detector.model_dump(mode="json", exclude={"flat_min_signal"}),
         "overrides": config.overrides,
@@ -479,6 +693,7 @@ def _publish_master(
     dark: Master | None,
     min_usable_fraction: float,
     screening: str | None,
+    offsets: dict[str, FlatOffset] | None = None,
 ) -> Master:
     first = frames[0]
     role = payload["kind"]
@@ -494,7 +709,11 @@ def _publish_master(
         raise CalibrationError("master finalization exceeds configured memory budget")
     with publish_directory(target) as temp:
         arrays = _master_files(temp, first.shape)
-        _populate(arrays, frames, config, dark)
+        scales = None
+        if offsets is None:
+            _populate(arrays, frames, config, dark)
+        else:
+            scales = _populate_normalized(arrays, frames, config, offsets)
         normalization = None
         normalization_model = None
         if role == "FLAT":
@@ -549,6 +768,7 @@ def _publish_master(
                 "created_utc": datetime.now(UTC).isoformat(),
                 "sha256": digest(temp / "master.fits"),
                 "normalization": normalization,
+                **({"individual_normalizations": scales} if scales is not None else {}),
                 **({"normalization_model": normalization_model} if normalization_model else {}),
                 "statistics": statistics,
                 "frames": [f.manifest() for f in frames],

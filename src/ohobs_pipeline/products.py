@@ -11,6 +11,7 @@ from .dq import DQ, FATAL
 from .ingest import Frame
 from .integrity import digest, identity, read_json
 from .origin import classify_origin, stamp_origin
+from .practical_dark import UNVALIDATED
 from .reduction import Calibrated
 
 
@@ -36,6 +37,11 @@ def write_science(
     stamp_origin(header, frame.origin)
     header["DARKID"] = definition["masters"]["dark"]["id"]
     header["FLATID"] = definition["masters"]["flat"]["id"]
+    if offsets := definition["masters"]["flat"].get("offsets"):
+        header["FLATCAL"] = ",".join(sorted({row["strategy"] for row in offsets.values()}))
+    if definition["masters"]["flat"].get("calibration_validation") == UNVALIDATED:
+        header["CALVALID"] = UNVALIDATED
+        header.add_history("Unvalidated practical CMOS calibration. Science ERR withheld.")
     header["CONFHASH"] = definition["config_hash"]
     header["EXPTIME"] = frame.values["exposure"]
     header["DATE-OBS"] = frame.start
@@ -152,6 +158,14 @@ def validate_product(path: Path, *, provenance: bool = True) -> dict:
             "noise": header["ERRSTAT"],
             "shape": hdus["SCI"].shape,
         }
+        if header.get("CALVALID") is not None:
+            if (
+                header["CALVALID"] != UNVALIDATED
+                or result["noise"] != "UNAVAILABLE"
+                or result["state"] != "PARTIAL"
+            ):
+                raise ValueError("inconsistent unvalidated calibration status")
+            result["calibration_validation"] = UNVALIDATED
         keys = ("OBS_ID", "DARKID", "FLATID", "CONFHASH", "OSPVER")
         fits_ids = {k: header.get(k) for k in keys}
         origin_headers = [hdu.header for hdu in hdus]
@@ -160,6 +174,10 @@ def validate_product(path: Path, *, provenance: bool = True) -> dict:
         if manifest["schema_version"] != 1 or manifest["id"] != identity(manifest["definition"]):
             raise ValueError("invalid provenance identity")
         definition = manifest["definition"]
+        if result.get("calibration_validation") != definition["masters"]["flat"].get(
+            "calibration_validation"
+        ):
+            raise ValueError("FITS calibration validation disagrees with provenance")
         if "data_origin" in definition:
             origin = classify_origin(*origin_headers)
             if definition["data_origin"] != (list(origin) if isinstance(origin, tuple) else origin):

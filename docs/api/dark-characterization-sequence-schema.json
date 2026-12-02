@@ -1,0 +1,125 @@
+{
+  "$defs": {
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_residual_adu": {
+          "exclusiveMinimum": 0,
+          "title": "Max Residual Adu",
+          "type": "number"
+        },
+        "max_flat_fraction": {
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Max Flat Fraction",
+          "type": "number"
+        },
+        "max_exposure_gap_s": {
+          "exclusiveMinimum": 0,
+          "title": "Max Exposure Gap S",
+          "type": "number"
+        },
+        "min_flat_signal_adu": {
+          "exclusiveMinimum": 0,
+          "title": "Min Flat Signal Adu",
+          "type": "number"
+        }
+      },
+      "required": [
+        "max_residual_adu",
+        "max_flat_fraction",
+        "max_exposure_gap_s",
+        "min_flat_signal_adu"
+      ],
+      "title": "Budget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "fit_darks": {
+      "items": {
+        "format": "path",
+        "type": "string"
+      },
+      "title": "Fit Darks",
+      "type": "array"
+    },
+    "withheld_darks": {
+      "items": {
+        "format": "path",
+        "type": "string"
+      },
+      "title": "Withheld Darks",
+      "type": "array"
+    },
+    "withheld_flats": {
+      "items": {
+        "format": "path",
+        "type": "string"
+      },
+      "title": "Withheld Flats",
+      "type": "array"
+    },
+    "representative_s": {
+      "exclusiveMinimum": 0,
+      "title": "Representative S",
+      "type": "number"
+    },
+    "mode": {
+      "enum": [
+        "single",
+        "hdr",
+        "unknown"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "mode_evidence": {
+      "minLength": 1,
+      "title": "Mode Evidence",
+      "type": "string"
+    },
+    "instrument": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "Instrument",
+      "type": "object"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    },
+    "hot_above_adu_per_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Hot Above Adu Per S"
+    }
+  },
+  "required": [
+    "fit_darks",
+    "withheld_darks",
+    "withheld_flats",
+    "representative_s",
+    "mode",
+    "mode_evidence",
+    "budget"
+  ],
+  "title": "DarkSequence",
+  "type": "object"
+}

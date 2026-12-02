@@ -335,11 +335,15 @@ def _time(header: fits.Header, exposure: float | None):
         or (start is not None and end is not None and end < start)
     ):
         raise FitsError("invalid exposure timestamp ordering")
-    return (
-        *(x.isot if x is not None else None for x in (start, midpoint, end)),
-        scale,
-        differences,
-    )
+    formatted: list[str | None] = []
+    for stamp in (start, midpoint, end):
+        if stamp is None:
+            formatted.append(None)
+            continue
+        stamp.precision = 9
+        seconds, fraction = stamp.isot.split(".")
+        formatted.append(f"{seconds}.{fraction.rstrip('0').ljust(3, '0')}")
+    return (*formatted, scale, differences)
 
 
 def inspect_frame(path: Path, config: Config | None = None) -> Frame:

@@ -9,7 +9,7 @@ include docs/commissioning/reference.json docs/commissioning/full-frame.json
 include docs/commissioning/batch.jsonl
 include docs/commissioning/raw-integrity.log docs/commissioning/tests.log docs/commissioning/wheel-smoke.log
 recursive-include benchmarks *.py
-recursive-include scripts *.ps1 *.py
+recursive-include scripts *.ps1 *.py *.sh
 include examples/core-smoke-fixture.zip examples/README.md
 prune Test-data
 exclude OSP_Part_2_Payload_Upload.txt

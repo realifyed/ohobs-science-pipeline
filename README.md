@@ -8,21 +8,30 @@ correction rather than image stretching or artistic astrophotography processing.
 
 ## Status
 
-**0.1.0rc3 is a scientific software pre-release.** Package metadata requires
-Python 3.11 or later. The RC3 verification covers Windows and native Ubuntu
-under WSL 2. Read the [RC3 verification report](docs/validation/release-rc3.md)
-for platform and instrument-specific results.
+**This checkout is 0.2.0 development code.** The latest published release is
+`0.1.0rc3`. OSP supports Windows and Linux with Python 3.11 or later. See
+the [RC3 verification report](docs/validation/release-rc3.md) for that release's
+platform and instrument-specific results.
 
 ## Capabilities
 
 - Strict FITS ingestion and explicit metadata normalization.
 - Matched dark, flat-dark and flat masters; evidence-gated bias-only calibration.
+- [Detector-aware CMOS flat calibration](docs/user-guide/cmos-calibration.md)
+  with optional validated short-dark, exposure-dependent and bias profiles.
 - Marginal pixel uncertainties, DQ masks and immutable provenance.
 - Source detection, PSF fitting, background and image-quality measurements.
-- Native Astrometry.net, cross-platform ASTAP, Windows ANSVR and authorized online Nova solving,
-  with independent Gaia checks before accepting WCS.
+- Native Astrometry.net, ASTAP on Windows and Linux, Windows ANSVR and
+  authorized online Nova solving, with independent Gaia checks before accepting WCS.
 - Persistent batch jobs, restart recovery, integrity checks, JSON and HTML reports.
 - Command-line and Python interfaces; optional diagnostic plots.
+
+OSP's workflow ends at individual calibrated exposures, quality assessment,
+astrometry and reports. Its source measurements support quality assessment.
+The checkout has no WCS stacking, photometry, Gaia XP calibration, differential
+time series, or continuum and line-ratio products. Filter aliases currently
+cover R, G, B, Hα, [S II] and [O III]. Other supplied filter labels, including
+luminance, can still identify groups of compatible calibration frames.
 
 ## Install from source
 

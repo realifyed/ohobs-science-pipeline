@@ -1,0 +1,238 @@
+{
+  "$defs": {
+    "Budget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_residual_adu": {
+          "exclusiveMinimum": 0,
+          "title": "Max Residual Adu",
+          "type": "number"
+        },
+        "max_flat_fraction": {
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Max Flat Fraction",
+          "type": "number"
+        },
+        "max_exposure_gap_s": {
+          "exclusiveMinimum": 0,
+          "title": "Max Exposure Gap S",
+          "type": "number"
+        },
+        "min_flat_signal_adu": {
+          "exclusiveMinimum": 0,
+          "title": "Min Flat Signal Adu",
+          "type": "number"
+        }
+      },
+      "required": [
+        "max_residual_adu",
+        "max_flat_fraction",
+        "max_exposure_gap_s",
+        "min_flat_signal_adu"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "Validation": {
+      "additionalProperties": false,
+      "properties": {
+        "exposures_s": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Exposures S",
+          "type": "array"
+        },
+        "max_dark_residual_adu": {
+          "minimum": 0,
+          "title": "Max Dark Residual Adu",
+          "type": "number"
+        },
+        "max_flat_fraction": {
+          "minimum": 0,
+          "title": "Max Flat Fraction",
+          "type": "number"
+        },
+        "measurements": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Measurements",
+          "type": "array"
+        }
+      },
+      "required": [
+        "exposures_s",
+        "max_dark_residual_adu",
+        "max_flat_fraction",
+        "measurements"
+      ],
+      "title": "Validation",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "created_utc": {
+      "title": "Created Utc",
+      "type": "string"
+    },
+    "software": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Software",
+      "type": "object"
+    },
+    "instrument": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "title": "Instrument",
+      "type": "object"
+    },
+    "detector": {
+      "additionalProperties": true,
+      "title": "Detector",
+      "type": "object"
+    },
+    "optics": {
+      "additionalProperties": true,
+      "title": "Optics",
+      "type": "object"
+    },
+    "temperature_c": {
+      "title": "Temperature C",
+      "type": "number"
+    },
+    "mode": {
+      "enum": [
+        "single",
+        "hdr",
+        "unknown"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "mode_evidence": {
+      "minLength": 1,
+      "title": "Mode Evidence",
+      "type": "string"
+    },
+    "origin": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        }
+      ],
+      "title": "Origin"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    },
+    "fit_inputs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Fit Inputs",
+      "type": "array"
+    },
+    "validation_inputs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Validation Inputs",
+      "type": "array"
+    },
+    "fit_exposures_s": {
+      "items": {
+        "type": "number"
+      },
+      "title": "Fit Exposures S",
+      "type": "array"
+    },
+    "reference_exposure_s": {
+      "title": "Reference Exposure S",
+      "type": "number"
+    },
+    "fit_pivot_s": {
+      "title": "Fit Pivot S",
+      "type": "number"
+    },
+    "measurements": {
+      "additionalProperties": true,
+      "title": "Measurements",
+      "type": "object"
+    },
+    "validation": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Validation"
+      },
+      "propertyNames": {
+        "enum": [
+          "matched",
+          "short_dark",
+          "linear_dark",
+          "bias"
+        ]
+      },
+      "title": "Validation",
+      "type": "object"
+    },
+    "planes_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Planes Sha256",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "created_utc",
+    "software",
+    "instrument",
+    "detector",
+    "optics",
+    "temperature_c",
+    "mode",
+    "mode_evidence",
+    "origin",
+    "budget",
+    "fit_inputs",
+    "validation_inputs",
+    "fit_exposures_s",
+    "reference_exposure_s",
+    "fit_pivot_s",
+    "measurements",
+    "validation",
+    "planes_sha256"
+  ],
+  "title": "DetectorProfile",
+  "type": "object"
+}

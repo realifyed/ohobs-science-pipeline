@@ -1,15 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-in practical CMOS flat calibration using an explicitly unvalidated
+  per-pixel extrapolation from compatible dark stacks at three or more
+  exposure times. Preserve strict calibration as the default.
+
+- Add an opt-in detector-aware flat workflow for individually normalized
+  mixed-exposure flats with matched or independently validated corrections.
+- Add capped-sequence FITS detector profiles, withheld validation diagnostics
+  and a reporting path for photon-transfer and HDR transitions.
+
+- Set Windows and Linux as the supported platforms for ASTAP and hosted CI.
+- Document the order for future beta, release-candidate, and stable releases.
+
 ## 0.1.0rc3
 
-- Added local ASTAP as a backend for Windows, Linux and macOS, with source
+- Added local ASTAP as a backend, with source
   holdout through a centroid raster and diagnostic image fallback.
 - Added automatic batch calibration, per-frame screening, compatible master
   reuse, quality and tracking flags, and a persistent batch report.
 - Added configurable canonical RGB and narrowband filter aliases.
 - Added opt-in mean flat normalization with first-order scale variance and
   compact covariance factors.
-- Exercised the suite on Ubuntu WSL and expanded hosted checks to macOS.
+- Exercised the suite on Ubuntu WSL and verified native ASTAP on Windows and Linux.
 
 ## 0.1.0rc2
 

@@ -18,12 +18,13 @@ from .integrity import digest, identity, object_id, publish_directory, versions,
 from .masters import (
     CalibrationError,
     configured_dark_frames,
+    flat_dependencies,
     matching_dark_frames,
     plan_dark,
     reference_kind,
     select_master,
-    verify_flat_lineage,
 )
+from .practical_dark import UNVALIDATED, approximate
 from .products import validate_product, write_science
 from .quality import measure
 from .reduction import apply_calibration
@@ -164,7 +165,7 @@ def _reduce(
     else:
         dark = None
     flat = select_master(frame, config, "FLAT", flat_id)
-    verify_flat_lineage(flat, config)
+    flat_dependencies(flat, config)
     if dark is None:
         assert plan is not None
         return {
@@ -181,6 +182,16 @@ def _reduce(
     }
     if normalization_model := flat.manifest.get("normalization_model"):
         resolved["flat"]["normalization_model"] = normalization_model
+    per_flat = "flat_offsets" in fd
+    if per_flat:
+        resolved["flat"]["offsets"] = fd["flat_offsets"]
+    practicable = approximate(fd)
+    if practicable:
+        resolved["flat"].update(
+            calibration_validation=UNVALIDATED,
+            practical_models=fd["practical_models"],
+            warnings=fd["calibration_warnings"],
+        )
     if events is not None:
         events.emit(
             "calibration_selected", master_ids={name: row["id"] for name, row in resolved.items()}
@@ -206,6 +217,8 @@ def _reduce(
         "revision": revision,
         "external": external,
         "software": versions(),
+        "timestamp_schema": 2,
+        **({"calibration_sidecar_schema": 1} if practicable else {}),
     }
     identifier = identity(definition)
     if events is not None:
@@ -304,6 +317,9 @@ def _reduce(
             and qc["status"] in ("PASS", "WARN", "FAIL")
         )
         history.advance("COMPLETE" if complete else "PARTIAL")
+        if practicable:
+            qc["calibration_validation"] = UNVALIDATED
+            wcs_report["calibration_validation"] = UNVALIDATED
         write_json(temp / "qc.json", qc)
         write_json(temp / "astrometry.json", wcs_report)
         (temp / "quality.txt").write_text(
@@ -311,6 +327,11 @@ def _reduce(
                 [
                     f"Quality status  {qc['status']}",
                     f"WCS status  {wcs_report['status']}",
+                    *(
+                        ["Calibration validation  UNVALIDATED", *fd["calibration_warnings"]]
+                        if practicable
+                        else []
+                    ),
                     *(
                         f"{name}  {qc.get(name)}"
                         for name in (
@@ -358,6 +379,10 @@ def _reduce(
                 "algorithms": {
                     "calibration": "bias-flat-v1"
                     if role == "BIAS"
+                    else "practical-unvalidated-flat-v1"
+                    if practicable
+                    else "matched-dark-per-flat-offset-v1"
+                    if per_flat
                     else "matched-dark-flat-dark-v1",
                     "noise": "independent-expectation-v1"
                     if expectation_sha
@@ -369,9 +394,14 @@ def _reduce(
                 "assumptions": [
                     "flat mean scale propagated to first order"
                     if normalization_model
+                    else "individual and final flat median scales treated as fixed"
+                    if per_flat
                     else "flat scale treated as fixed",
-                    "independent calibration samples",
+                    "shared flat-reference marginal error bounded; residual allowance is systematic"
+                    if per_flat
+                    else "independent calibration samples",
                     "cross-pixel and cross-exposure covariance omitted",
+                    *fd.get("calibration_warnings", []),
                 ],
             },
         )

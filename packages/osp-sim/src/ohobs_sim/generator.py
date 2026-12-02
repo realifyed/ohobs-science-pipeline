@@ -87,7 +87,11 @@ def _scene(p, rng, x, y):
 
 
 def generate_dataset(
-    output: Path, parameters: Simulation | None = None, *, adversarial: bool = False
+    output: Path,
+    parameters: Simulation | None = None,
+    *,
+    adversarial: bool = False,
+    second_filter: bool = False,
 ) -> dict:
     """Publish a synthetic dataset atomically. Pixel truth is in electrons."""
     p = parameters or Simulation.model_validate({})
@@ -165,6 +169,27 @@ def generate_dataset(
             directory.mkdir()
             for i in range(n):
                 frame(directory / f"{group}-{i:05d}.fits", kind, exposure, i, exposure_signal)
+        if second_filter:
+            # Share the detector and sky truth but generate independent realizations.
+            # The second filter uses a different flat illumination level.
+            (temp / "flat_secondary").mkdir()
+            for i in range(p.masters):
+                frame(
+                    temp / f"flat_secondary/flat-{i:05d}.fits",
+                    "FLAT",
+                    4,
+                    i,
+                    21000,
+                    FILTER="SYNTHETIC-SECONDARY",
+                )
+            frame(
+                temp / "light/light-secondary.fits",
+                "LIGHT",
+                120,
+                p.lights,
+                truth,
+                FILTER="SYNTHETIC-SECONDARY",
+            )
         truth_header = sky.to_header()
         truth_header["BUNIT"] = "electron"
         _write_fits(
@@ -242,6 +267,8 @@ def generate_dataset(
                 if item.is_file()
             },
         }
+        if second_filter:
+            receipt["filters"] = ["SYNTHETIC", "SYNTHETIC-SECONDARY"]
         write_json(temp / "manifest.json", receipt)
     return receipt
 

@@ -254,6 +254,31 @@
     "Calibration": {
       "additionalProperties": false,
       "properties": {
+        "flat_strategy": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "practical"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Flat Strategy"
+        },
+        "detector_profiles": {
+          "default": [],
+          "items": {
+            "format": "path",
+            "type": "string"
+          },
+          "title": "Detector Profiles",
+          "type": "array"
+        },
         "bias_only_max_exposure_s": {
           "anyOf": [
             {

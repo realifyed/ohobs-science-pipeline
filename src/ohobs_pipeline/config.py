@@ -1,5 +1,6 @@
 """Validated, versioned run configuration."""
 
+import math
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 from typing import Literal
@@ -46,7 +47,7 @@ class Detector(Settings):
             self.linear_max,
             self.flat_min_signal,
         )
-        if any(x is not None for x in parameters):
+        if self.characterized_settings or any(x is not None for x in parameters):
             keys = {
                 "camera",
                 "readout",
@@ -62,9 +63,9 @@ class Detector(Settings):
                 raise ValueError(
                     "physical thresholds require measurement evidence and operating settings"
                 )
-            if float(self.characterized_settings["temperature_min_c"]) > float(
-                self.characterized_settings["temperature_max_c"]
-            ):
+            lower = float(self.characterized_settings["temperature_min_c"])
+            upper = float(self.characterized_settings["temperature_max_c"])
+            if not math.isfinite(lower) or not math.isfinite(upper) or lower > upper:
                 raise ValueError("invalid characterization temperature range")
         if (
             self.linear_max is not None
@@ -76,6 +77,8 @@ class Detector(Settings):
 
 
 class Calibration(Settings):
+    flat_strategy: Literal["auto", "practical"] | None = None
+    detector_profiles: tuple[Path, ...] = ()
     bias_only_max_exposure_s: float | None = Field(None, gt=0)
     bias_only_evidence: str | None = None
     temperature_tolerance_c: float = Field(0, ge=0)
@@ -102,7 +105,21 @@ class Calibration(Settings):
             raise ValueError("nonzero temperature tolerance requires supporting evidence")
         if self.method != "mean" and self.min_frames < 12:
             raise ValueError("robust bootstrap requires at least 12 frames")
+        if (self.flat_strategy or self.detector_profiles) and (
+            self.method != "mean"
+            or self.bias_only_max_exposure_s is not None
+            or self.flat_normalization != "median"
+        ):
+            raise ValueError(
+                "detector-aware flats require mean combination, median normalization and science darks"
+            )
         return self
+
+    def estimator_definition(self) -> dict:
+        excluded = {"flat_strategy", "detector_profiles"}
+        if self.flat_normalization == "median":
+            excluded.add("flat_normalization")
+        return self.model_dump(mode="json", exclude=excluded)
 
 
 class CalibrationScreen(Settings):
@@ -371,6 +388,10 @@ class Config(Settings):
             definition.pop("filter_aliases")
         if self.calibration.flat_normalization == "median":
             definition["calibration"].pop("flat_normalization")
+        if self.calibration.flat_strategy is None:
+            definition["calibration"].pop("flat_strategy")
+        if not self.calibration.detector_profiles:
+            definition["calibration"].pop("detector_profiles")
         for field in ("astap_database_dir", "astap_fov_deg"):
             if definition["astrometry"][field] is None:
                 definition["astrometry"].pop(field)
@@ -428,5 +449,12 @@ def load_config(path: Path) -> Config:
                 if (value := getattr(config, key)) is not None
             },
             "astrometry": astrometry,
+            "calibration": config.calibration.model_copy(
+                update={
+                    "detector_profiles": tuple(
+                        base / p for p in config.calibration.detector_profiles
+                    )
+                }
+            ),
         }
     )

@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 import platform
+import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -40,10 +41,12 @@ def peak_rss_mib() -> float:
         if not metrics(process(), ctypes.byref(stats), stats.cb):
             raise OSError("GetProcessMemoryInfo failed")
         return float(stats.peak_working_set / 2**20)
+    if sys.platform != "linux":
+        raise OSError("Peak RSS measurement is supported on Windows and Linux")
     import resource
 
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return rss / (2**20 if platform.system() == "Darwin" else 1024)
+    return rss / 1024
 
 
 @contextmanager

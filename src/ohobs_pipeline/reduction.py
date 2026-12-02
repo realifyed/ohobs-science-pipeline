@@ -9,7 +9,8 @@ from numpy.typing import NDArray
 from .config import Config
 from .dq import DQ, FATAL, characterized, flag_cosmic_candidates, raw_mask
 from .ingest import Frame, inspect_frame, require_calibration_metadata
-from .masters import CalibrationError, Master, compatible, reference_kind, verify_flat_lineage
+from .masters import CalibrationError, Master, compatible, flat_dependencies, reference_kind
+from .practical_dark import approximate, practical_basis_ids
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,7 @@ def apply_calibration(
     *,
     expectation_sha256: str | None = None,
 ) -> Calibrated:
-    """Apply only compatible, independent matched calibration samples."""
+    """Apply compatible masters with the selected validation policy."""
     require_calibration_metadata(frame, config)
     if not compatible(dark, frame, config, reference_kind(config)) or not compatible(
         flat, frame, config, "FLAT"
@@ -103,21 +104,29 @@ def apply_calibration(
     f_def = flat.manifest["definition"]
     if frame.values["kind"] != "LIGHT":
         raise CalibrationError("science calibration requires a LIGHT")
-    fd_def = verify_flat_lineage(flat, config).manifest["definition"]
-    if set(d_def["inputs"]).intersection(fd_def["inputs"]):
+    dependencies, offset_samples = flat_dependencies(flat, config)
+    practical_ids = practical_basis_ids(f_def)
+    allowed_shared = {
+        h for m in dependencies if m.id in practical_ids for h in m.manifest["definition"]["inputs"]
+    }
+    if set(d_def["inputs"]).intersection((offset_samples - allowed_shared) | set(f_def["inputs"])):
         raise CalibrationError(
             "science reference and flat reference share frames; covariance unknown"
         )
-    if any(frame.sha256 in definition["inputs"] for definition in (d_def, f_def, fd_def)):
+    if frame.sha256 in (set(d_def["inputs"]) | set(f_def["inputs"]) | offset_samples):
         raise CalibrationError("science input reused in its own master")
     if np.prod(frame.shape) * 112 > config.memory_mib * 2**20:
         raise CalibrationError("calibration arrays exceed configured memory budget")
     gain = (
-        1.0
-        if frame.values["unit"] == "electron"
-        else config.detector.gain_e_per_adu
-        if characterized(frame, config)
-        else None
+        None
+        if approximate(f_def) or "hdr" in str(frame.values["readout"]).casefold()
+        else (
+            1.0
+            if frame.values["unit"] == "electron"
+            else config.detector.gain_e_per_adu
+            if characterized(frame, config)
+            else None
+        )
     )
     science = np.empty(frame.shape, dtype=np.float64)
     variance = np.empty_like(science)

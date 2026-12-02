@@ -94,6 +94,7 @@ temp/
 /local-*.txt
 /observatory.yaml
 /products/
+/e2e-results/
 /exposure.html
 /batch.html
 /diagnostics/
@@ -121,6 +122,7 @@ release-output/
 
 # Local repository metadata and private commissioning inputs
 /OSP-BEGINNER-GUIDE.md
+/notes-04.md
 /.osp-git/
 /docs/commissioning/OHOBS_FITS_INVENTORY.csv
 /OSP_Part_2_Payload_Upload.txt

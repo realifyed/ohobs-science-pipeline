@@ -1,0 +1,31 @@
+# This example records the assumptions used for the December 2 OHOBS night.
+node: OHOBS-practical
+work_dir: osp-work
+workers: 3
+memory_mib: 4096
+calibration:
+  flat_strategy: practical
+  temperature_tolerance_c: 0.21
+  temperature_evidence: "Practical pooling for the observed -10.0 to -9.8 C sensor readings. This tolerance is not independently validated."
+overrides:
+  unit: adu
+  optics: OHOBS-session-optical-train-assumed
+  roi_x: 0
+  roi_y: 0
+filter_aliases:
+  R: BROADBAND_R
+  G: BROADBAND_G
+  B: BROADBAND_B
+  Ha: NARROWBAND_HA
+  OIII: NARROWBAND_OIII
+quality:
+  fit_radius: 8
+  detection_smoothing_sigma_px: 1.0
+astrometry:
+  backend: astap
+  astap_fov_deg: 0.647
+  scale_min: 0.99
+  scale_max: 1.16
+  pointing_radius_deg: 6
+  attempts: 1
+  timeout_s: 20

@@ -13,12 +13,16 @@ from astropy.io import fits
 from .config import Astrometry
 from .quality import Source
 
+SUPPORTED_PLATFORMS = ("win32", "linux")
+
 
 class AstapError(ValueError):
     """ASTAP could not produce a usable candidate."""
 
 
 def executable(settings: Astrometry) -> Path | None:
+    if sys.platform not in SUPPORTED_PLATFORMS:
+        return None
     if settings.executable:
         found = shutil.which(settings.executable)
         return Path(found).resolve() if found else None
@@ -28,15 +32,14 @@ def executable(settings: Astrometry) -> Path | None:
     if sys.platform == "win32":
         base = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "astap"
         candidates = (base / "astap_cli.exe", base / "astap.exe")
-    elif sys.platform == "darwin":
-        base = Path("/Applications/ASTAP.app/Contents/MacOS")
-        candidates = (base / "astap_cli", base / "astap")
     else:
         candidates = (Path("/opt/astap/astap_cli"), Path("/opt/astap/astap"))
     return next((p.resolve() for p in candidates if p.is_file() and os.access(p, os.X_OK)), None)
 
 
 def command(settings: Astrometry) -> Path:
+    if sys.platform not in SUPPORTED_PLATFORMS:
+        raise AstapError("ASTAP is supported on Windows and Linux")
     program = executable(settings)
     if program is None:
         raise AstapError("ASTAP executable unavailable")

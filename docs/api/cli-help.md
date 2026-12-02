@@ -93,13 +93,15 @@ options:
 ## osp camera
 
 ```text
-usage: osp camera [-h] {characterize} ...
+usage: osp camera [-h] {characterize,dark-profile,profile-info} ...
 
 positional arguments:
-  {characterize}
+  {characterize,dark-profile,profile-info}
+    dark-profile        fit and validate capped sequences
+    profile-info        verify and summarize a detector profile
 
 options:
-  -h, --help      show this help message and exit
+  -h, --help            show this help message and exit
 ```
 
 ## osp camera characterize
@@ -113,6 +115,32 @@ positional arguments:
 options:
   -h, --help       show this help message and exit
   --config CONFIG
+```
+
+## osp camera dark-profile
+
+```text
+usage: osp camera dark-profile [-h] --config CONFIG --output OUTPUT sequence
+
+positional arguments:
+  sequence         YAML characterization sequence
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --output OUTPUT
+```
+
+## osp camera profile-info
+
+```text
+usage: osp camera profile-info [-h] directory
+
+positional arguments:
+  directory
+
+options:
+  -h, --help  show this help message and exit
 ```
 
 ## osp masters

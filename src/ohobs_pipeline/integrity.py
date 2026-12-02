@@ -3,14 +3,18 @@
 import json
 import os
 import shutil
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from hashlib import file_digest, sha256
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import mkdtemp
+from time import sleep
 
 from . import __version__
+
+_WINDOWS = sys.platform == "win32"
 
 
 def digest(path: Path) -> str:
@@ -56,10 +60,22 @@ def publish_directory(target: Path) -> Iterator[Path]:
             if path.is_file():
                 with path.open("r+b") as handle:
                     os.fsync(handle.fileno())
-        try:
-            temp.rename(target)
-        except OSError:
-            if not target.is_dir():
-                raise
+        for attempt in range(7):
+            try:
+                temp.rename(target)
+                break
+            except OSError as exc:
+                if target.is_dir():
+                    break
+                # Windows can briefly deny the rename while another process
+                # has a staged file open. Keep the full atomic rename intact.
+                if (
+                    not _WINDOWS
+                    or getattr(exc, "winerror", None) not in (5, 32, 33)
+                    or attempt == 6
+                    or target.exists()
+                ):
+                    raise
+                sleep(0.025 * 2**attempt)
     finally:
         shutil.rmtree(temp, ignore_errors=True)

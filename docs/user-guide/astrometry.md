@@ -3,7 +3,7 @@
 | backend | Integration | Verification status here |
 | --- | --- | --- |
 | astrometry_net | Native solve-field executable and local indexes | Indexed solve on Ubuntu WSL with a copied observatory exposure. |
-| astap | Native local ASTAP executable and star database on Windows, Linux or macOS | Native Windows and Ubuntu WSL candidates on copied observatory FITS. See the [RC3 report](../validation/release-rc3.md). |
+| astap | Native local ASTAP executable and star database on Windows and Linux | Native Windows and Ubuntu WSL candidates on copied observatory FITS. See the [RC3 report](../validation/release-rc3.md). |
 | ansvr | Windows ANSVR bundled Cygwin executable via ansvr_root | Historical Windows commissioning; not re-commissioned in this audit |
 | ansvr_http / local | ANSVR-compatible HTTP service, loopback by default | Offline protocol tests; live service not required by CI |
 | online | Official Nova HTTPS API | Offline tests; no live credential/service claim |
@@ -48,7 +48,7 @@ astrometry:
 ```
 
 Use limits suited to your instrument. Replace the paths with native paths on
-Linux or macOS. ASTAP accepts `astap_fov_deg` as the image **height** in degrees.
+Linux. ASTAP accepts `astap_fov_deg` as the image **height** in degrees.
 With configured scale limits OSP estimates this height, and otherwise asks
 ASTAP to determine it. An optional `index_manifest` can identify the database
 used for repeatable processing. Probe with `osp astrometry probe --config

@@ -17,6 +17,8 @@ from . import __version__, online_astrometry
 from .astrometry import assess_candidate, probe_solver, solve, source_digest
 from .characterization import characterize
 from .config import BACKENDS, astrometry_override, load_config
+from .dark_characterization import DarkSequence, characterize_dark
+from .detector_profile import load_profile
 from .diagnostics import readiness
 from .dq import characterized, raw_mask
 from .ingest import FitsError, discover, inspect_frame
@@ -42,6 +44,20 @@ def _config(args):
             )
         }
     )
+
+
+def _profile_info(path):
+    profile = load_profile(path)
+    evidence = profile.evidence
+    return {
+        "id": profile.id,
+        "profile": evidence.model_dump(mode="json"),
+        "accepted": [
+            strategy
+            for strategy, validation in evidence.validation.items()
+            if evidence.mode == "single" and validation.passes(evidence.budget)
+        ],
+    }
 
 
 def _masters(args):
@@ -94,7 +110,10 @@ def _stages(args):
     header = fits.getheader(args.input)
     known = bool(header.get("SATKNOWN", False))
     report, sources = measure(calibrated, config.quality, known)
+    calibration_validation = header.get("CALVALID")
     if args.command == "qc":
+        if calibration_validation is not None:
+            report["calibration_validation"] = calibration_validation
         return report
     if args.output.exists():
         raise ValueError("astrometry diagnostics output already exists")
@@ -108,6 +127,8 @@ def _stages(args):
         online_root=config.work_dir / "astrometry-online",
         image=calibrated.science,
     )
+    if calibration_validation is not None:
+        result.report["calibration_validation"] = calibration_validation
     _write_candidate(args.output, result)
     write_json(args.output / "validation.json", result.report)
     return result.report
@@ -191,11 +212,13 @@ def _solve_raw(args):
 def _verify_wcs(args):
     config = _config(args)
     candidate = args.wcs or args.input
+    calibration_validation = None
     with fits.open(args.input, memmap=True, do_not_scale_image_data=True) as hdus:
         calibrated = "SCI" in hdus and "OSPSCHM" in hdus[0].header
     if calibrated:
         image = read_calibrated(args.input)
         header = fits.getheader(args.input)
+        calibration_validation = header.get("CALVALID")
         _, sources = measure(image, config.quality, bool(header.get("SATKNOWN", False)))
         shape = image.science.shape
         time = Time(header["DATE-AVG"], scale=header["TIMESYS"].lower())
@@ -217,9 +240,12 @@ def _verify_wcs(args):
                 "catalogue_independence_evidence": settings.online.catalogue_independence_evidence,
             }
         )
-    return assess_candidate(
+    report = assess_candidate(
         candidate, shape, sources[::3], time, settings, independent=independent
     ).report
+    if calibration_validation is not None:
+        report["calibration_validation"] = calibration_validation
+    return report
 
 
 def _online_status(args):
@@ -382,6 +408,22 @@ def parser() -> argparse.ArgumentParser:
     detect.set_defaults(
         run=lambda a: characterize(json.loads(a.sequence.read_text(encoding="utf-8")), _config(a))
     )
+    dark_profile = configured(
+        camera.add_parser("dark-profile", help="fit and validate capped sequences")
+    )
+    dark_profile.add_argument("sequence", type=Path, help="YAML characterization sequence")
+    dark_profile.add_argument("--output", required=True, type=Path)
+    dark_profile.set_defaults(
+        run=lambda a: characterize_dark(
+            DarkSequence.model_validate(yaml.safe_load(a.sequence.read_text(encoding="utf-8"))),
+            _config(a),
+            a.sequence.resolve().parent,
+            a.output,
+        )
+    )
+    profile_info = camera.add_parser("profile-info", help="verify and summarize a detector profile")
+    profile_info.add_argument("directory", type=Path)
+    profile_info.set_defaults(run=lambda a: _profile_info(a.directory))
     masters = commands.add_parser("masters").add_subparsers(dest="action", required=True)
     build = configured(masters.add_parser("build"))
     build.add_argument("paths", nargs="*", type=Path)

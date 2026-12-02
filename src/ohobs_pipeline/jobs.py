@@ -167,7 +167,9 @@ def _run_worker(
                 }
             dark, flat = choice["dark"], choice["flat"]
             registry = Path(definition["config"]["work_dir"]) / "masters"
-            for identifier in {dark, flat, choice["flat_dark"]}:
+            for identifier in {dark, flat, choice["flat_dark"], *choice.get("flat_offsets", [])} - {
+                None
+            }:
                 manifest = registry / object_id(identifier) / "manifest.json"
                 if digest(manifest) != plan["master_manifests"][identifier]:
                     raise ValueError(f"master manifest changed after batch planning: {identifier}")

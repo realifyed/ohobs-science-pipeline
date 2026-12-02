@@ -1,5 +1,8 @@
 # Calibration masters and selection
 
+For heterogeneous flat exposure times and independently validated CMOS
+corrections, see the [detector-aware calibration workflow](cmos-calibration.md).
+
 Use [first reduction](../getting-started/first-reduction.md) for complete CLI
 commands. `masters build` accepts explicit FITS paths or discovers the configured
 calibration_dir if no paths are supplied. A discovered directory must contain a

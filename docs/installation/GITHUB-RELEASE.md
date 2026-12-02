@@ -4,6 +4,18 @@ Review source, historical git objects and hosted CI before publication.
 Rotate any previously disclosed credentials; do not copy live solver keys into
 ordinary pull-request CI. Public verification uses offline test fixtures.
 
+## Release sequence
+
+For a new version series, use `X.Y.Zb1` for the first beta, followed by
+`X.Y.Zrc1` once the series is ready for final release checks, then `X.Y.Z` for
+the stable release. A series can have multiple betas and release candidates.
+For example, `0.2.0b1` precedes `0.2.0rc1` and `0.2.0`.
+
+`0.1.0rc3` is already part of the `0.1.0` release-candidate series. Continue
+that series with another release candidate if fixes need testing before
+`0.1.0`. Schedule a beta for a future version when its validation inputs and
+results are available.
+
 ## Repository settings
 
 | Setting | Value |

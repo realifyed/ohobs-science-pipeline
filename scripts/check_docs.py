@@ -10,6 +10,8 @@ from urllib.parse import unquote
 
 from ohobs_pipeline.cli import parser
 from ohobs_pipeline.config import Config, load_config
+from ohobs_pipeline.dark_characterization import DarkSequence
+from ohobs_pipeline.detector_profile import DetectorProfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,6 +43,14 @@ def generated():
     return {
         ROOT / "docs/api/configuration-schema.json": json.dumps(
             Config.model_json_schema(), indent=2, ensure_ascii=False
+        )
+        + "\n",
+        ROOT / "docs/api/detector-profile-schema.json": json.dumps(
+            DetectorProfile.model_json_schema(), indent=2, ensure_ascii=False
+        )
+        + "\n",
+        ROOT / "docs/api/dark-characterization-sequence-schema.json": json.dumps(
+            DarkSequence.model_json_schema(), indent=2, ensure_ascii=False
         )
         + "\n",
         ROOT / "docs/api/cli-help.md": "".join(sections),

@@ -13,7 +13,7 @@ distribution includes these references and the frozen fixture.
 
 Windows CPython 3.14.7 is available. WSL enumeration outside the sandbox returned
 no distributions; Linux execution is unavailable. Windows/Linux Python 3.11–3.14
-remain CI targets; hosted execution and macOS are not asserted verified.
+remained CI targets. That audit had no hosted verification.
 
 Initial Core tests: **62 passed, 2 simulator modules skipped** (simulator absent).
 Fresh combined source environment: **67 passed, no skips**, followed by

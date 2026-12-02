@@ -50,13 +50,14 @@ def characterized(frame: Frame, config: Config) -> bool:
 
 def raw_mask(data, frame: Frame, config: Config, row: int = 0):
     mask = np.zeros(data.shape, dtype=np.uint16)
-    mask[~np.isfinite(data)] |= int(DQ.NONFINITE)
+    finite = np.isfinite(data)
+    mask[~finite] |= int(DQ.NONFINITE)
     if characterized(frame, config):
         sat, linear = config.detector.saturation, config.detector.linear_max
         if sat is not None:
-            mask[data >= sat] |= int(DQ.SATURATED)
+            mask[finite & (data >= sat)] |= int(DQ.SATURATED)
         if linear is not None:
-            mask[data > linear] |= int(DQ.NONLINEAR_RESPONSE)
+            mask[finite & (data > linear)] |= int(DQ.NONLINEAR_RESPONSE)
     detector = config.detector
     maps = (
         (DQ.BAD_PIXEL, detector.bad_pixels_yx),

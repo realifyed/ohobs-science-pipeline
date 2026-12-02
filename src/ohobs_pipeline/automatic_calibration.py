@@ -1,12 +1,16 @@
 """Plan independent, screened calibration stacks and pin their master IDs."""
 
 from collections import defaultdict
+from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 
 from astropy.io import fits
 
 from .calibration_screen import reference_noise, screen_flat, screen_raw
 from .config import Config
+from .detector_profile import Profile, load_profile
+from .flat_offsets import FlatOffset, detector_aware, eligible_offsets, validate_flat_signal
 from .ingest import (
     FitsError,
     Frame,
@@ -25,13 +29,14 @@ from .masters import (
     bias_eligible,
     compatible,
     detector_key,
+    flat_dependencies,
     load_master,
     optical_key,
     plan_master,
     reference_kind,
-    verify_flat_lineage,
 )
 from .origin import Origin, OriginError, classify_origin, require_workflow
+from .practical_dark import STRATEGY, UNVALIDATED, WARNINGS, PracticalDark, practical_basis_ids
 
 CALIBRATION_KINDS = {"DARK", "FLAT_DARK", "FLAT", "BIAS"}
 INPUT_ERRORS = (OSError, ValueError, fits.VerifyError)
@@ -146,6 +151,18 @@ class CalibrationPlanner:
         self.master_details: dict[str, dict] = {}
         self.failed_masters: dict[str, str] = {}
         self.flat_screen: dict[tuple[str, str], tuple[dict, list[str]]] = {}
+        self.practical_models: dict[str, dict] = {}
+        self.open_practical: dict[str, tuple[dict, ...]] = {}
+        self.resources: ExitStack
+        self.profiles: list[Profile] = []
+        self.profile_errors: dict[str, str] = {}
+        for path in config.calibration.detector_profiles:
+            try:
+                candidate = load_profile(path)
+                if all(existing.id != candidate.id for existing in self.profiles):
+                    self.profiles.append(candidate)
+            except MASTER_ERRORS as exc:
+                self.profile_errors[str(path)] = str(exc)
         self.screening_policy = identity(
             {
                 "schema": 1,
@@ -196,6 +213,17 @@ class CalibrationPlanner:
             "temperature_range": definition["temperature_range"],
             "input_sha256": definition["inputs"],
             "flat_dark": definition["flat_dark"],
+            **(
+                {"flat_offsets": definition["flat_offsets"]} if "flat_offsets" in definition else {}
+            ),
+            **(
+                {
+                    "practical_models": definition["practical_models"],
+                    "calibration_validation": UNVALIDATED,
+                }
+                if "practical_models" in definition
+                else {}
+            ),
             "source": source,
             "screening_policy": policy,
         }
@@ -301,36 +329,49 @@ class CalibrationPlanner:
                     continue
                 samples = master.manifest["definition"]["inputs"]
                 used = set(samples)
-                dependency = None
+                dependencies: list[Master] = []
                 if role == "FLAT":
-                    dependency = verify_flat_lineage(master, self.config)
-                    used.update(dependency.manifest["definition"]["inputs"])
+                    dependencies, offset_samples = flat_dependencies(master, self.config)
+                    used.update(offset_samples)
                 if self.rejected_samples.intersection(used):
                     problems.append(f"{master.id}: contains a sample rejected by current screening")
                     continue
-                if excluded.intersection(used):
+                practical_samples = {
+                    h
+                    for m in dependencies
+                    if m.id in practical_basis_ids(master.manifest["definition"])
+                    for h in m.manifest["definition"]["inputs"]
+                }
+                if excluded.intersection(used - practical_samples):
                     problems.append(f"{master.id}: calibration samples overlap")
                     continue
                 self._check_screening_record(master)
-                if dependency is not None:
+                for dependency in dependencies:
                     self._check_screening_record(dependency)
+                if role == "FLAT" and "flat_offsets" not in master.manifest["definition"]:
                     present = [
                         self.screened_flats[sample]
                         for sample in samples
                         if sample in self.screened_flats
                     ]
-                    if len(self._screen_flats(present, dependency)) != len(present):
+                    if len(self._screen_flats(present, dependencies[0])) != len(present):
                         problems.append(
                             f"{master.id}: contains a flat rejected by current screening"
                         )
                         continue
-                matches.append((master, dependency, used))
+                if (
+                    "flat_offsets" in master.manifest["definition"]
+                    and master.manifest["definition"].get("detector_aware_screening")
+                    != self.screening_policy
+                ):
+                    raise CalibrationError("per-flat master was built under different screening")
+                matches.append((master, dependencies, used))
             except MASTER_ERRORS as exc:
                 problems.append(f"{master.id}: {exc}")
         if len(matches) == 1:
-            master, dependency, used = matches[0]
+            master, dependencies, used = matches[0]
             self._record_reuse(master)
-            if dependency is not None:
+            for dependency in dependencies:
                 self._record_reuse(dependency)
             return master.id, master, used
         detail = ", ".join(m[0].id for m in matches) if matches else "; ".join(problems)
@@ -406,9 +447,194 @@ class CalibrationPlanner:
                     }
         return [frame for frame in frames if not self.flat_screen[frame.sha256, reference.id][1]]
 
+    def _flat_offset(self, frame: Frame, forbidden: set[str], practical):
+        try:
+            identifier, reference, _ = self.offset([frame], "FLAT_DARK", forbidden)
+        except CalibrationError as exc:
+            matched_failure = str(exc)
+        else:
+            return identifier, FlatOffset(
+                "matched", frame.values["exposure"], master=reference
+            ) if reference else None
+        available = eligible_offsets(
+            frame,
+            detector_key(frame, self.config),
+            optical_key(frame, self.config),
+            self.profiles,
+            forbidden,
+        )
+        # Rank the passing corrections by their measured absolute residual, then
+        # their comparison to independent matched flat calibration.
+        ranked = []
+        for offset in available:
+            assert offset.profile is not None
+            check = offset.profile.evidence.validation[offset.strategy]
+            ranked.append(
+                (
+                    check.max_dark_residual_adu,
+                    check.max_flat_fraction,
+                    offset.profile.id,
+                    offset.strategy,
+                    offset,
+                )
+            )
+        for _, _, identifier, _, offset in sorted(ranked, key=lambda item: item[:4]):
+            if self._check_flat_offset(frame, offset):
+                return identifier, offset
+        if practical is not None:
+            identifier, model = practical()
+            if model is None:
+                return identifier, None
+            if model.compatible(
+                frame.values["exposure"],
+                frame.values["temp"],
+                detector_key(frame, self.config),
+                frame.origin,
+                self.config,
+            ):
+                return identifier, FlatOffset(
+                    "linear_dark",
+                    frame.values["exposure"],
+                    practical=model,
+                    practical_images=self.open_practical[identifier],
+                )
+            raise CalibrationError(
+                "practical model does not cover this flat's detector settings or exposure"
+            )
+        raise CalibrationError(
+            f"{frame.values['exposure']} s flat: {matched_failure}; no independently validated "
+            "compatible additive correction passed. Acquire matched capped darks or fit and "
+            "withheld short-exposure dark and flat sequences covering this detector setting."
+        )
+
+    def _check_flat_offset(self, frame: Frame, offset: FlatOffset) -> bool:
+        if offset.master is not None:
+            return bool(self._screen_flats([frame], offset.master))
+        key = identity(offset.definition())
+        cached = self.flat_screen.get((frame.sha256, key))
+        if cached is None:
+            with offset.images() as images:
+                metrics, reasons = screen_flat(frame, self.config, images, None)
+            reasons.extend(validate_flat_signal(offset, metrics))
+            self.flat_screen[frame.sha256, key] = cached = metrics, reasons
+            row = self.entries[str(frame.path)]
+            details = offset.definition()
+            row.setdefault("flat_checks", {})[key] = {
+                "measurements": metrics,
+                "reasons": reasons,
+                **{k: details[k] for k in ("strategy", "profile_id", "model_id") if k in details},
+            }
+        return not cached[1]
+
+    def _aware_flat(self, frames: list[Frame], excluded: set[str]) -> tuple[str | None, str | None]:
+        forbidden = excluded | {f.sha256 for f in frames}
+        accepted, pending, problems = [], set(), []
+        offsets: dict[str, FlatOffset] = {}
+        practical = None
+        if self.config.calibration.flat_strategy == "practical":
+            model = None
+            failure = None
+
+            def practical():
+                nonlocal model, failure
+                if model is None and failure is None:
+                    try:
+                        model = self._practical_dark(frames)
+                    except MASTER_ERRORS as exc:
+                        failure = str(exc)
+                if model is None:
+                    raise CalibrationError(failure or "practical model unavailable")
+                return model
+
+        for frame in frames:
+            try:
+                identifier, offset = self._flat_offset(frame, forbidden, practical)
+                if offset is None:
+                    pending.add(identifier)
+                elif self._check_flat_offset(frame, offset):
+                    if offset.practical is not None:
+                        metrics, _ = self.flat_screen[frame.sha256, identity(offset.definition())]
+                        offset = replace(offset, screened_scale=metrics["offset_corrected_median"])
+                    offsets[frame.sha256] = offset
+                    accepted.append(frame)
+            except MASTER_ERRORS as exc:
+                problems.append(str(exc))
+                self.entries[str(frame.path)]["offset_failure"] = str(exc)
+        if len(accepted) < self.minimum:
+            if pending:
+                return None, min(pending)
+            detail = "; ".join(dict.fromkeys(problems))
+            raise CalibrationError(
+                f"FLAT has {len(accepted)} valid independently corrected frames; "
+                f"needs {self.minimum}. {detail}"
+            )
+        plan = plan_master(
+            accepted,
+            self.config,
+            kind="FLAT",
+            flat_offsets=offsets,
+            screening_policy=self.screening_policy,
+        )
+        plan.definition["detector_aware_screening"] = self.screening_policy
+        models = {o.practical.id for o in offsets.values() if o.practical is not None}
+        if models:
+            plan.definition["practical_models"] = {
+                key: self.practical_models[key] for key in models
+            }
+            plan.definition["calibration_validation"] = UNVALIDATED
+            plan.definition["calibration_warnings"] = list(WARNINGS)
+        self._build(plan)
+        return plan.id, None
+
+    def _practical_dark(self, targets: list[Frame]) -> tuple[str, PracticalDark | None]:
+        target = targets[0]
+        detector = self._detector(target)
+        temps = [f.values["temp"] for f in targets]
+        forbidden = {f.sha256 for f in targets}
+        for scope in (0, 1):
+            levels = defaultdict(list)
+            for frame in self.groups[scope, "DARK", detector]:
+                t = frame.values["temp"]
+                if (
+                    frame.sha256 not in forbidden
+                    and frame.values["exposure"] > 0
+                    and max(abs(t - min(temps)), abs(t - max(temps))) <= self.tolerance
+                ):
+                    levels[frame.values["exposure"]].append(frame)
+            plans = []
+            for time, frames in sorted(levels.items()):
+                stacks = [
+                    stack
+                    for stack in _thermal_stacks(frames, self.tolerance)
+                    if len(stack) >= self.minimum
+                ]
+                if len(stacks) > 1:
+                    raise CalibrationError(f"ambiguous practical DARK stacks at {time} s")
+                if stacks:
+                    plans.append(self._plan_master(stacks[0], "DARK"))
+            if len(plans) < 3:
+                continue
+            masters = tuple(self._build(plan) for plan in plans)
+            if any(m is None for m in masters):
+                return identity([p.id for p in plans]), None
+            model = PracticalDark(tuple(m for m in masters if m is not None))
+            if model.id not in self.open_practical:
+                images = self.resources.enter_context(model.images())
+                self.practical_models[model.id] = {
+                    "basis": model.basis,
+                    "measurements": model.diagnostics(images, target.shape),
+                    "calibration_validation": UNVALIDATED,
+                    "warnings": list(WARNINGS),
+                }
+                self.open_practical[model.id] = images
+            return model.id, model
+        raise CalibrationError(
+            "practical model requires at least three compatible capped exposure levels"
+        )
+
     def flat(
         self, light: Frame, excluded: set[str], explicit: str | None
-    ) -> tuple[str | None, str]:
+    ) -> tuple[str | None, str | None]:
         if explicit is not None:
             identifier, master, _ = self._registry_reference([light], "FLAT", excluded, explicit)
             return identifier, master.manifest["definition"]["flat_dark"]
@@ -417,6 +643,23 @@ class CalibrationPlanner:
         optics = optical_key(light, self.config)
         offset_role = "BIAS" if reference_kind(self.config) == "BIAS" else "FLAT_DARK"
         for scope in (0, 1):
+            if detector_aware(self.config):
+                frames = [
+                    frame
+                    for frame in self.groups[scope, "FLAT", detector]
+                    if optical_key(frame, self.config) == optics
+                ]
+                stacks = [
+                    x for x in _thermal_stacks(frames, self.tolerance) if len(x) >= self.minimum
+                ]
+                if len(stacks) > 1:
+                    raise CalibrationError("ambiguous compatible raw FLAT temperature stacks")
+                if stacks:
+                    try:
+                        return self._aware_flat(stacks[0], excluded)
+                    except MASTER_ERRORS as exc:
+                        problems.append(str(exc))
+                continue
             exposures = defaultdict(list)
             for frame in self.groups[scope, "FLAT", detector]:
                 if optical_key(frame, self.config) == optics:
@@ -468,6 +711,13 @@ class CalibrationPlanner:
             raise
 
     def plan(self, lights: list[Frame], dark: str | None, flat: str | None) -> dict:
+        with ExitStack() as self.resources:
+            try:
+                return self._plan(lights, dark, flat)
+            finally:
+                self.open_practical.clear()
+
+    def _plan(self, lights: list[Frame], dark: str | None, flat: str | None) -> dict:
         choices: dict[str, dict] = {}
         for light in lights:
             path = str(light.path)
@@ -490,6 +740,20 @@ class CalibrationPlanner:
                     flat_dark=offset_id,
                     status="READY" if flat_id is not None else "PLANNED",
                 )
+                if flat_id in self.master_details:
+                    offsets = self.master_details[flat_id].get("flat_offsets")
+                    if offsets:
+                        choice["flat_offsets"] = sorted(
+                            {row["master_id"] for row in offsets.values() if "master_id" in row}
+                            | {
+                                basis["id"]
+                                for row in offsets.values()
+                                if row["strategy"] == STRATEGY
+                                for basis in row["basis"]
+                            }
+                        )
+                        if any(row["strategy"] == STRATEGY for row in offsets.values()):
+                            choice["calibration_validation"] = UNVALIDATED
             except MASTER_ERRORS as exc:
                 errors.append(str(exc))
             if errors:
@@ -508,6 +772,8 @@ class CalibrationPlanner:
                 )
             if row["status"] == "SCREENED" and row["sha256"] in master_inputs:
                 row.update(status="USED", masters=sorted(master_inputs[row["sha256"]]))
+            elif row["status"] == "SCREENED" and row.get("offset_failure"):
+                row.update(status="REJECTED", reasons=[row["offset_failure"]])
         return {
             "frames": self.entries,
             "exposures": choices,
@@ -515,6 +781,7 @@ class CalibrationPlanner:
             "masters": self.master_details,
             "master_manifests": self.manifest_hashes,
             "master_errors": {**self.registry_errors, **self.failed_masters},
+            **({"detector_profile_errors": self.profile_errors} if self.profile_errors else {}),
             "screening": self.config.calibration_screen.model_dump(mode="json"),
             "flat_peak_code_fraction_max": self.config.calibration.flat_peak_code_fraction_max
             or 0.99,

@@ -107,3 +107,11 @@ def test_astap_paths_probe_and_backend_override(tmp_path, monkeypatch):
     (tmp_path / "db").mkdir()
     monkeypatch.setattr(astap, "_run", lambda *args: "ASTAP help -wcs")
     assert astap.probe(settings)["status"] == "AVAILABLE"
+
+
+def test_astap_rejects_an_unsupported_platform(monkeypatch):
+    settings = Astrometry(backend="astap", executable="astap_cli")
+    monkeypatch.setattr(astap.sys, "platform", "unsupported")
+    assert astap.executable(settings) is None
+    with pytest.raises(astap.AstapError, match="supported on Windows and Linux"):
+        astap.probe(settings)

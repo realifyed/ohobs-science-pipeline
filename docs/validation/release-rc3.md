@@ -8,7 +8,6 @@ Commissioning date: 2 December 2026 (IST). This is a release candidate.
 | --- | --- |
 | Windows | CPython 3.14.7 and the Windows ASTAP command-line executable (CLI 2026.11.01). |
 | Linux | Ubuntu 26.04.1 LTS under WSL 2, x86-64, CPython 3.14.4. Native ASTAP CLI 2026.10.30 and Astrometry.net 0.98 executed inside Ubuntu. |
-| macOS | The adapter handles PATH and the native ASTAP application layout. macOS was added to the GitHub Actions matrix. The live solver commissioning in this report covers Windows and Ubuntu. |
 | Image-sized batch | A native Ubuntu run processed a 3,856 × 2,180 synthetic light with opt-in flat-scale covariance, built three masters, rejected the saturated flat, and verified the product and provenance. The 17 raw checksums matched. |
 | Uncertainty coverage | In that batch, 8,405,448 pixels had finite uncertainties. The other 632 finite science pixels had zero measured temporal variance in the five quantized darks and their uncertainty was left undefined. The verifier confirmed the two pixel sets matched exactly. |
 | Independent numerical comparisons | The flat-normalization regression reconstructs the matrix from an independently calculated Jacobian. The synthetic API smoke measured a normalized residual standard deviation of 1.021 and verified an injected controlled WCS against six held-out matches at 0.0402 arcsec RMS. Those numbers describe known-truth fixtures. |
@@ -51,7 +50,7 @@ storage.
   linearity evidence for the commissioning configuration. The operator
   assertions used to exercise matching were applied in YAML only.
 
-## Scope and beta criteria
+## Scope and production criteria
 
 RC3 adds local ASTAP, filter aliases, the option to use Gaia@AIP, and
 first-order flat-scale uncertainty with compact covariance factors. Existing
@@ -63,8 +62,8 @@ The production gates for this instrument are matched flat-darks,
 characterized gain and detector limits for the actual readout settings, and
 reduction of an independently withheld real dataset. Native platform tests
 establish execution, while real instrument controls establish whether the
-outputs meet the intended science requirements. A beta decision should use
-those results and hosted CI for the release commit.
+outputs meet the intended science requirements. A stable release decision
+should use those results and hosted CI for the release commit.
 
 | Requested area | RC3 scope and next evidence |
 | --- | --- |
@@ -74,6 +73,7 @@ those results and hosted CI for the release commit.
 | Time series and narrowband | Barycentric time correction, comparison-star ensembles, PSF-matched continuum subtraction and line-ratio error propagation need validation against timed or spectrophotometric standards. |
 | Calibration library | Registered masters use validated compatibility rules. Matching across wider temperature or age ranges needs instrument stability evidence. |
 
-There is no calendar date for beta from this sample alone. A new capture of
-short capped references at the chosen flat exposures and a matching
-characterization sequence will allow the real calibration gate to be repeated.
+A new capture of short capped references at the chosen flat exposures and a
+matching characterization sequence will allow the real calibration gate to be
+repeated. See the [release sequence](../installation/GITHUB-RELEASE.md#release-sequence)
+for how future pre-releases are named.

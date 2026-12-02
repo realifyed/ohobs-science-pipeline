@@ -111,6 +111,8 @@ def screen_flat(
     """Measure illumination after removing the independently matched offset."""
     values = _scratch(frame.shape, config)
     used = 0
+    peak = 0.0
+    regions = []
     with frame.image() as image:
         for start, stop in _tiles(frame.shape):
             raw = image.rows(start, stop)
@@ -121,6 +123,14 @@ def screen_flat(
                 & np.isfinite(corrected)
             )
             signal = corrected[good]
+            if signal.size:
+                peak = max(peak, float(np.max(np.abs(signal))))
+            for region, usable in zip(
+                np.array_split(corrected, 4, axis=1), np.array_split(good, 4, axis=1), strict=True
+            ):
+                sample = region[usable]
+                if sample.size:
+                    regions.append(float(np.median(sample)))
             values[used : used + signal.size] = signal
             used += signal.size
     median = float(np.median(values[:used], overwrite_input=True)) if used else None
@@ -155,6 +165,12 @@ def screen_flat(
     return {
         "offset_corrected_usable_fraction": usable_fraction,
         "offset_corrected_median": median,
+        "offset_corrected_peak_absolute": peak if used else None,
+        "regional_median_range_fraction": (max(regions) - min(regions)) / median
+        if regions and median is not None and median > 0
+        else None,
+        "linearity_limit": config.detector.linear_max if applicable else None,
+        "saturation_limit": config.detector.saturation if applicable else None,
         "offset_noise": noise,
         "offset_noise_source": noise_source,
         "offset_signal_to_noise": snr if snr is not None and np.isfinite(snr) else None,
