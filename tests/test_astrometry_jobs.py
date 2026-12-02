@@ -13,12 +13,16 @@ from ohobs_pipeline.jobs import create_job, job_info, run_job
 from ohobs_pipeline.quality import Source
 
 
-def test_held_out_wcs_across_ra_wrap(tmp_path):
+@pytest.mark.parametrize("frame", ["ICRS", "FK5"])
+def test_held_out_wcs_across_ra_wrap(tmp_path, frame):
     w = WCS(naxis=2)
     w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
     w.wcs.crval = [359.999, 78]
     w.wcs.crpix = [51.0, 41.0]
     w.wcs.cd = [[-0.0003, 0.00001], [0.00001, 0.0003]]
+    w.wcs.radesys = frame
+    if frame == "FK5":
+        w.wcs.equinox = 2000.0
     shape = 80, 100
     settings = Astrometry(
         min_matches=5,
@@ -31,7 +35,7 @@ def test_held_out_wcs_across_ra_wrap(tmp_path):
     time = Time(2024, format="jyear", scale="tcb")
     px, py = np.meshgrid([10, 40, 90], [10, 35, 70])
     px, py = px.ravel(), py.ravel()
-    coordinates = w.pixel_to_world(px, py)
+    coordinates = w.pixel_to_world(px, py).icrs
     assert coordinates.ra.deg.min() < 1
     import astropy.units as u
 

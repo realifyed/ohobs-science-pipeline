@@ -85,6 +85,7 @@ class Calibration(Settings):
     clip_sigma: float = Field(4, gt=0)
     bootstrap_samples: int = Field(64, ge=32)
     flat_min_response: float = Field(0.1, gt=0, lt=1)
+    flat_normalization: Literal["median", "mean_covariance"] = "median"
     flat_peak_code_fraction_max: float | None = Field(None, gt=0, lt=1)
     detector_keys: tuple[str, ...] = ()
     optical_keys: tuple[str, ...] = ()
@@ -142,8 +143,8 @@ class Quality(Settings):
         )
 
 
-Backend = Literal["astrometry_net", "ansvr", "ansvr_http", "local", "online", "auto"]
-BACKENDS = ("astrometry_net", "ansvr", "ansvr_http", "local", "online", "auto")
+Backend = Literal["astrometry_net", "ansvr", "ansvr_http", "local", "online", "auto", "astap"]
+BACKENDS = ("astrometry_net", "ansvr", "ansvr_http", "local", "online", "auto", "astap")
 
 
 class Online(Settings):
@@ -165,6 +166,7 @@ class Online(Settings):
 class Gaia(Settings):
     enabled: bool = False
     allow_network: bool = False
+    archive: Literal["esa", "aip"] = "esa"
     cache_dir: Path | None = None
     g_limit: float = Field(18, gt=0, le=22)
     max_rows: int = Field(20000, ge=100, le=100000)
@@ -180,6 +182,8 @@ class Astrometry(Settings):
     ansvr_url: str | None = None
     allow_private_ansvr: bool = False
     backend_config: Path | None = None
+    astap_database_dir: Path | None = None
+    astap_fov_deg: float | None = Field(None, gt=0, le=180)
     online: Online = Field(default_factory=lambda: Online.model_validate({}))
     fallback_enabled: bool = False
     index_manifest: Path | None = None
@@ -200,6 +204,10 @@ class Astrometry(Settings):
 
     @model_validator(mode="after")
     def validate_scale(self):
+        if self.backend != "astap" and (self.astap_database_dir or self.astap_fov_deg is not None):
+            raise ValueError("ASTAP database and field height settings require the astap backend")
+        if self.backend == "astap" and self.backend_config:
+            raise ValueError("ASTAP uses astap_database_dir, not backend_config")
         if self.backend == "ansvr" and (self.ansvr_root is None or self.executable is not None):
             raise ValueError("ANSVR requires ansvr_root and uses its bundled executable")
         if self.backend != "ansvr" and self.ansvr_root is not None:
@@ -267,6 +275,10 @@ def astrometry_override(
     values = settings.model_dump()
     if backend is not None and backend != settings.backend:
         values["backend"] = backend
+        if settings.backend == "astap":
+            values.update(executable=None, astap_database_dir=None, astap_fov_deg=None)
+        if backend == "astap":
+            values.update(executable=None, ansvr_root=None, ansvr_url=None, backend_config=None)
         if backend in ("local", "online", "auto"):
             values.update(executable=None, ansvr_root=None, backend_config=None)
         elif backend in ("astrometry_net", "ansvr"):
@@ -295,6 +307,17 @@ class Config(Settings):
     raw_dir: Path | None = None
     calibration_dir: Path | None = None
     master_dark_id: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    filter_aliases: dict[
+        str,
+        Literal[
+            "BROADBAND_R",
+            "BROADBAND_G",
+            "BROADBAND_B",
+            "NARROWBAND_HA",
+            "NARROWBAND_SII",
+            "NARROWBAND_OIII",
+        ],
+    ] = Field(default_factory=dict)
     workers: int = Field(1, ge=1)
     memory_mib: int = Field(1024, ge=16)
     max_input_mib: int = Field(1024, ge=1)
@@ -309,6 +332,26 @@ class Config(Settings):
         unknown = set(self.overrides) - FIELDS.keys()
         if unknown:
             raise ValueError(f"unsupported overrides: {sorted(unknown)}")
+        aliases: dict[str, str] = {}
+        for label, band in self.filter_aliases.items():
+            key = label.strip().casefold()
+            if not key or (key in aliases and aliases[key] != band):
+                raise ValueError("blank or conflicting filter aliases")
+            if (
+                key
+                in (
+                    "broadband_r",
+                    "broadband_g",
+                    "broadband_b",
+                    "narrowband_ha",
+                    "narrowband_sii",
+                    "narrowband_oiii",
+                )
+                and key != band.casefold()
+            ):
+                raise ValueError("a canonical filter name cannot be remapped")
+            aliases[key] = band
+        object.__setattr__(self, "filter_aliases", aliases)
         if self.master_dark_id and self.calibration.bias_only_max_exposure_s is not None:
             raise ValueError("master_dark_id requires matched-dark calibration")
         if bool(self.photon_expectation) != bool(
@@ -324,6 +367,15 @@ class Config(Settings):
         definition = self.model_dump(mode="json")
         if self.master_dark_id is None:
             definition.pop("master_dark_id")
+        if not self.filter_aliases:
+            definition.pop("filter_aliases")
+        if self.calibration.flat_normalization == "median":
+            definition["calibration"].pop("flat_normalization")
+        for field in ("astap_database_dir", "astap_fov_deg"):
+            if definition["astrometry"][field] is None:
+                definition["astrometry"].pop(field)
+        if self.astrometry.gaia.archive == "esa":
+            definition["astrometry"]["gaia"].pop("archive")
         if self.detector.flat_min_signal is None:
             definition["detector"].pop("flat_min_signal")
         if not self.calibration_screen.model_fields_set:
@@ -348,7 +400,13 @@ def load_config(path: Path) -> Config:
     astrometry = sub.model_copy(
         update={
             key: base / value
-            for key in ("catalogue", "backend_config", "ansvr_root", "index_manifest")
+            for key in (
+                "catalogue",
+                "backend_config",
+                "ansvr_root",
+                "index_manifest",
+                "astap_database_dir",
+            )
             if (value := getattr(sub, key)) is not None
         }
     )

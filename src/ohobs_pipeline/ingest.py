@@ -230,6 +230,11 @@ def _normalized(header: fits.Header, config: Config | None, shape: tuple[int, in
         source = next((name for name in aliases if name in header and header[name] != ""), None)
         observed = {name: header[name] for name in aliases if name in header}
         overridden = config is not None and key in config.overrides
+        if key == "filter" and "FILTER" in header and header.count("FILTER") > 1:
+            labels = [card.value for card in header.cards if card.keyword == "FILTER"]
+            observed["FILTER"] = labels
+            if not overridden and len({_canonical_filter(label, config) for label in labels}) > 1:
+                raise FitsError("contradictory FILTER cards")
         value = (
             config.overrides[key]
             if overridden and config is not None
@@ -251,6 +256,8 @@ def _normalized(header: fits.Header, config: Config | None, shape: tuple[int, in
                 value = int(value)
         if isinstance(value, str):
             value = value.strip() or None
+        if key == "filter" and isinstance(value, str):
+            value = _canonical_filter(value, config)
         values[key] = value
         sources[key] = {"selected": "operator" if overridden else source, "observed": observed}
     if values["kind"] is not None:
@@ -285,6 +292,11 @@ def _normalized(header: fits.Header, config: Config | None, shape: tuple[int, in
                     values[key] = 0
                     sources[key]["selected"] = "full-frame geometry inference"
     return values, sources
+
+
+def _canonical_filter(value, config: Config | None) -> str:
+    label = str(value).strip()
+    return config.filter_aliases.get(label.casefold(), label) if config else label
 
 
 def _time(header: fits.Header, exposure: float | None):

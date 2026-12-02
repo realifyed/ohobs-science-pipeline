@@ -1,9 +1,8 @@
 # Linux installation (Bash)
 
-Linux is a CI target; no Linux runtime was available for this local audit.
-These commands follow the actual root packaging layout. Full installation,
-tests and external solver operation still require Linux execution. macOS is
-not advertised as verified.
+The RC3 checks use native Linux Python under Ubuntu 26.04.1 LTS in WSL 2.
+See the [RC3 verification report](../validation/release-rc3.md) for the
+tested executables, observations and remaining science gates.
 
 Use Python >=3.11 (the metadata floor), its venv module, pip and Git.
 Run from the repository root:
@@ -35,7 +34,7 @@ Install native Astrometry.net and suitable indexes following its
 not indexed solving or independent verification.
 
 `local` and `auto` refer to ANSVR-compatible HTTP, not native solve-field.
-The Windows ANSVR installer is not a Linux installation method. Native Linux
-integration is implemented but untested here with actual indexes. See
+For ASTAP, use the native Linux command-line binary and its star database.
+Configure its platform-specific executable and database paths in YAML. See
 [astrometry](../user-guide/astrometry.md), [source installation](from-source.md)
 and [troubleshooting](troubleshooting.md).

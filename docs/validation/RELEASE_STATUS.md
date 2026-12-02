@@ -1,5 +1,7 @@
 # Release status
 
+See the [0.1.0rc3 verification report](release-rc3.md) for current results.
+
 For source installation and the current repository audit, see
 [repository improvements and verification](repository-improvements.md).
 The records below retain the prior release-candidate evidence.

@@ -12,6 +12,7 @@ from astropy.io import fits
 from .combination import combine
 from .config import Config
 from .dq import DQ, FATAL, raw_mask
+from .flat_normalization import mean_model
 from .ingest import (
     REQUIRED_SETTINGS,
     FitsError,
@@ -129,7 +130,11 @@ def compatible(master: Master, frame: Frame, config: Config, kind: str) -> bool:
     ):
         return False
     if kind == "FLAT":
-        return definition["optics"] == optical_key(frame, config)
+        return (
+            definition["optics"] == optical_key(frame, config)
+            and definition.get("estimator", {}).get("flat_normalization", "median")
+            == config.calibration.flat_normalization
+        )
     if kind == "BIAS":
         return (
             bias_eligible(frame.values["exposure"], config)
@@ -335,8 +340,8 @@ def _populate(arrays, frames: list[Frame], config: Config, flat_dark: Master | N
                 if is_flat:
                     finite = tile[np.isfinite(tile)]
                     if finite.size:
-                        minima[i] = min(minima[i], float(finite.min()))
-                        tile_max = float(finite.max())
+                        minima[i] = min(minima[i], float(finite.min(axis=0)))
+                        tile_max = float(finite.max(axis=0))
                         if peak_limit is not None:
                             valid_counts[i] += finite.size
                             if tile_max > maxima[i]:
@@ -372,16 +377,21 @@ def _populate(arrays, frames: list[Frame], config: Config, flat_dark: Master | N
             raise CalibrationError("flat peak-code occupancy exceeds configured limit: " + names)
 
 
-def _write_master(path: Path, arrays, definition: dict):
+def _write_master(path: Path, arrays, definition: dict, normalization_model: dict | None):
     primary = fits.PrimaryHDU()
     primary.header["OSPSCHM"] = 1
     primary.header["DQVER"] = 1
     primary.header["CALTYPE"] = definition["kind"]
+    if normalization_model is not None:
+        primary.header["FLATNORM"] = "MEAN"
+        primary.header["NORMN"] = normalization_model["pixel_count"]
+        primary.header["NORMVAR"] = normalization_model["fractional_variance"]
     stamp_origin(primary.header, definition["data_origin"])
     unit = definition["detector"]["unit"]
     units = {
         "DATA": "1" if definition["kind"] == "FLAT" else unit,
         "VAR": "1" if definition["kind"] == "FLAT" else unit + "2",
+        "CONDVAR": "1",
         "TEMPVAR": unit + "2",
     }
     extensions = []
@@ -450,7 +460,12 @@ def _master_definition(
         "inputs": [f.sha256 for f in frames],
         "flat_dark": dark.id if dark else None,
         "flat_dark_sha256": dark.manifest["sha256"] if dark else None,
-        "estimator": config.calibration.model_dump(mode="json"),
+        "estimator": config.calibration.model_dump(
+            mode="json",
+            exclude={"flat_normalization"}
+            if config.calibration.flat_normalization == "median"
+            else None,
+        ),
         "profile": config.detector.model_dump(mode="json", exclude={"flat_min_signal"}),
         "overrides": config.overrides,
         "version": versions(),
@@ -481,20 +496,31 @@ def _publish_master(
         arrays = _master_files(temp, first.shape)
         _populate(arrays, frames, config, dark)
         normalization = None
+        normalization_model = None
         if role == "FLAT":
             data = arrays["DATA"]
             valid = np.isfinite(data) & (arrays["DQ"] == 0)
             if not np.any(valid):
                 raise CalibrationError("flat has no valid normalization pixels")
-            normalization = float(np.median(data[valid]))
-            if not np.isfinite(normalization) or normalization <= 0:
-                raise CalibrationError("flat median must be positive and finite")
-            data /= normalization
-            arrays["VAR"] /= normalization**2
+            if config.calibration.flat_normalization == "mean_covariance":
+                arrays["CONDVAR"] = np.memmap(
+                    temp / "CONDVAR.array", dtype="float64", mode="w+", shape=first.shape
+                )
+                normalization, normalization_model = mean_model(
+                    data, arrays["VAR"], valid, arrays["CONDVAR"]
+                )
+            else:
+                normalization = float(np.median(data[valid]))
+                if not np.isfinite(normalization) or normalization <= 0:
+                    raise CalibrationError("flat median must be positive and finite")
+                data /= normalization
+                arrays["VAR"] /= normalization**2
             invalid = ~valid | ~np.isfinite(data) | (data < config.calibration.flat_min_response)
             arrays["DQ"][invalid] |= int(DQ.FLAT_INVALID)
             data[invalid] = np.nan
             arrays["VAR"][invalid] = np.nan
+            if "CONDVAR" in arrays:
+                arrays["CONDVAR"][invalid] = np.nan
             del data
         valid_pixels = int(np.count_nonzero(arrays["DQ"] == 0))
         if not valid_pixels:
@@ -508,7 +534,7 @@ def _publish_master(
             "min_contributing_samples": int(arrays["COUNT"].min()),
             "max_contributing_samples": int(arrays["COUNT"].max()),
         }
-        _write_master(temp / "master.fits", arrays, payload)
+        _write_master(temp / "master.fits", arrays, payload, normalization_model)
         for name in arrays:
             arrays[name].flush()
         arrays.clear()
@@ -523,6 +549,7 @@ def _publish_master(
                 "created_utc": datetime.now(UTC).isoformat(),
                 "sha256": digest(temp / "master.fits"),
                 "normalization": normalization,
+                **({"normalization_model": normalization_model} if normalization_model else {}),
                 "statistics": statistics,
                 "frames": [f.manifest() for f in frames],
                 **({"screening_policy": screening} if screening else {}),

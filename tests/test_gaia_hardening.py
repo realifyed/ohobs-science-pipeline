@@ -103,6 +103,44 @@ def test_gaia_offline_miss_and_overflow_discard(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("*/manifest.json"))
 
 
+def test_gaia_archive_is_part_of_the_cache_identity(tmp_path, monkeypatch):
+    wcs = WCS(naxis=2)
+    wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    wcs.wcs.cdelt = [-0.001, 0.001]
+    epoch = Time("2026-01-01")
+    data = io.BytesIO()
+    Table({field: [1] for field in gaia.COLUMNS}).write(data, format="votable")
+
+    def download(_, settings):
+        payload = data.getvalue()
+        if settings.archive == "aip":
+            payload = payload.replace(
+                b'ID="source_id"', b'ID="source_id" ucd="meta.id;meta.main;meta.ref"'
+            ).replace(b'ID="pmra"', b'ID="pmra" unit="mas.yr**-1"')
+        return payload
+
+    monkeypatch.setattr(gaia, "_download", download)
+    esa, esa_record = gaia.reference(
+        wcs, (32, 32), epoch, Gaia(archive="esa", allow_network=True), tmp_path
+    )
+    aip, aip_record = gaia.reference(
+        wcs, (32, 32), epoch, Gaia(archive="aip", allow_network=True), tmp_path
+    )
+    assert esa != aip
+    assert "gea.esac.esa.int" in esa_record["endpoint"]
+    assert aip_record["endpoint"] == "https://gaia.aip.de/tap/sync"
+    assert Table.read(aip)["pmra"].unit == u.mas / u.yr
+
+
+def test_gaia_rejects_html_archive_page(tmp_path, monkeypatch):
+    wcs = WCS(naxis=2)
+    wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    wcs.wcs.cdelt = [-0.001, 0.001]
+    monkeypatch.setattr(gaia, "_download", lambda *_: b"<!doctype html><html>maintenance</html>")
+    with pytest.raises(gaia.GaiaError, match="HTML page"):
+        gaia.reference(wcs, (32, 32), Time("2026-01-01"), Gaia(allow_network=True), tmp_path)
+
+
 def test_event_records_allow_fields_without_exception_payload(tmp_path):
     from ohobs_pipeline.events import Events
 

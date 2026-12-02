@@ -14,6 +14,49 @@ from ohobs_pipeline.products import read_calibrated, validate_product
 from ohobs_pipeline.reduction import apply_calibration, propagate
 
 
+def test_duplicate_filter_cards_require_consistency_or_override(dataset, tmp_path):
+    path = tmp_path / "duplicate-filter.fits"
+    with fits.open(dataset["light"]) as hdus:
+        original = hdus[0].header["FILTER"]
+        hdus[0].header.append(("FILTER", original))
+        hdus.writeto(path, checksum=True)
+        hdus[0].header[("FILTER", 1)] = "DIFFERENT"
+        conflict = tmp_path / "conflicting-filter.fits"
+        hdus.writeto(conflict, checksum=True)
+    assert inspect_frame(path).values["filter"] == original
+    with pytest.raises(FitsError, match="contradictory FILTER cards"):
+        inspect_frame(conflict)
+    config = dataset["config"].model_copy(update={"overrides": {"filter": original}})
+    frame = inspect_frame(conflict, config)
+    assert frame.values["filter"] == original
+    assert frame.sources["filter"]["observed"]["FILTER"] == [original, "DIFFERENT"]
+
+
+def test_filter_aliases_match_without_erasing_original_header(dataset, tmp_path):
+    from ohobs_pipeline.config import Config
+
+    config = Config.model_validate(
+        {
+            "node": "test",
+            "filter_aliases": {" Ha ": "NARROWBAND_HA", "H-alpha": "NARROWBAND_HA"},
+        }
+    )
+    path = tmp_path / "alias.fits"
+    with fits.open(dataset["light"]) as hdus:
+        hdus[0].header.append(("FILTER", "H-alpha"))
+        hdus.writeto(path)
+    frame = inspect_frame(path, config)
+    assert frame.values["filter"] == "NARROWBAND_HA"
+    assert frame.sources["filter"]["observed"]["FILTER"] == ["Ha", "H-alpha"]
+    with pytest.raises(ValueError, match="conflicting filter aliases"):
+        Config.model_validate(
+            {
+                "node": "test",
+                "filter_aliases": {"Ha": "NARROWBAND_HA", "ha": "BROADBAND_R"},
+            }
+        )
+
+
 def test_end_to_end(dataset):
     light, config = dataset["light"], dataset["config"]
     original = digest(light)

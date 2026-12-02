@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.0rc3
+
+- Added local ASTAP as a backend for Windows, Linux and macOS, with source
+  holdout through a centroid raster and diagnostic image fallback.
+- Added automatic batch calibration, per-frame screening, compatible master
+  reuse, quality and tracking flags, and a persistent batch report.
+- Added configurable canonical RGB and narrowband filter aliases.
+- Added opt-in mean flat normalization with first-order scale variance and
+  compact covariance factors.
+- Exercised the suite on Ubuntu WSL and expanded hosted checks to macOS.
+
 ## 0.1.0rc2
 
 - Added source-first Windows/Linux guides, generic observatory configuration,

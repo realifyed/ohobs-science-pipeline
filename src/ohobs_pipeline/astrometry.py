@@ -15,8 +15,9 @@ from astropy.table import Table
 from astropy.time import Time
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
+from numpy.typing import NDArray
 
-from . import ansvr_http, gaia, online_astrometry
+from . import ansvr_http, astap, gaia, online_astrometry
 from .config import Astrometry, astrometry_override
 from .integrity import digest, identity, write_json
 from .quality import Source
@@ -34,6 +35,8 @@ class Solution:
 
 def solver_files(settings: Astrometry) -> dict[str, Path | None]:
     """Locate the executables used by the selected local backend."""
+    if settings.backend == "astap":
+        return {"executable": astap.executable(settings)}
     if settings.backend in ("ansvr_http", "local", "online", "auto"):
         return {}
     if settings.ansvr_root is not None:
@@ -100,6 +103,8 @@ def _solver_command(settings: Astrometry) -> list[str]:
 
 def probe_solver(settings: Astrometry) -> dict:
     """Check whether the local solver starts and responds to --help."""
+    if settings.backend == "astap":
+        return {**astap.probe(settings), "external_inputs": external_inputs(settings)}
     if settings.backend == "online":
         online_astrometry.Client(settings.online).login()
         return {"backend": "online", "status": "AVAILABLE", "url": settings.online.endpoint}
@@ -174,7 +179,7 @@ def _catalogue(path: Path, time: Time) -> SkyCoord:
             "reference catalogue requires Gaia source_id, ra, dec, pmra, pmdec, ref_epoch"
         )
     units = (u.deg, u.deg, u.mas / u.yr, u.mas / u.yr, u.yr)
-    values = []
+    values: list[NDArray[np.float64]] = []
     for name, target in zip(columns, units, strict=True):
         col = table[name]
         unit = getattr(col, "unit", None)
@@ -236,7 +241,13 @@ def validate_catalogue(
     rms = float(np.sqrt(np.mean(separation[inlier] ** 2)))
     x, y = px[matched], py[matched]
     coverage = float(np.ptp(x[inlier]) * np.ptp(y[inlier]) / np.prod(shape))
-    delta_ra, delta_dec = sky[matched].spherical_offsets_to(gaia[indices[matched]])
+    predicted = sky[matched]
+    reference = gaia[indices[matched]]
+    # The positions already share the ICRS axes and the observation epoch.
+    # WCS-derived SkyCoord objects can still carry unrelated frame attributes.
+    predicted = SkyCoord(predicted.ra, predicted.dec, frame="icrs")
+    reference = SkyCoord(reference.ra, reference.dec, frame="icrs")
+    delta_ra, delta_dec = predicted.spherical_offsets_to(reference)
     sectors = []
     for right in (False, True):
         for top in (False, True):
@@ -315,6 +326,8 @@ def solve(
     image=None,
 ) -> Solution:
     """Solve a deterministic source subset and validate with untouched detections."""
+    if settings.backend == "astap":
+        return _solve_astap(sources, shape, time, settings, work, pointing, image)
     if settings.backend in ("online", "auto"):
         if settings.backend == "auto":
             try:
@@ -403,6 +416,54 @@ def solve(
         except (ValueError, OSError, RuntimeError, fits.VerifyError) as exc:
             error = f"invalid candidate WCS: {exc}"
     raise AstrometryError(error)
+
+
+def _solve_astap(sources, shape, time, settings, work, pointing, image) -> Solution:
+    program = astap.command(settings)
+    if settings.index_manifest is not None and not settings.index_manifest.is_file():
+        raise AstrometryError("configured solver index manifest is unavailable")
+    fov = settings.astap_fov_deg
+    if fov is None and settings.scale_min is not None and settings.scale_max is not None:
+        fov = shape[0] * math.sqrt(settings.scale_min * settings.scale_max) / 3600
+    held = sources[::3]
+    fit = [source for i, source in enumerate(sources) if i % 3]
+    errors = []
+    attempts = []
+    if len(fit) >= 6:
+        attempts.append(("centroid_raster", astap.raster(fit, shape), True, 1))
+    if image is not None and np.shape(image) == shape:
+        attempts.append(("image", image, False, 0))
+    for name, pixels, independent, downsample in attempts:
+        for attempt in range(settings.attempts):
+            started = monotonic()
+            try:
+                candidate = astap.solve(
+                    program,
+                    pixels,
+                    settings,
+                    work / f"astap-{name}-{attempt}",
+                    pointing,
+                    (fov or 0) if attempt == 0 else 0,
+                    downsample=downsample,
+                )
+                return assess_candidate(
+                    candidate,
+                    shape,
+                    held if independent else sources,
+                    time,
+                    settings,
+                    pointing,
+                    independent=independent,
+                    independent_holdout=independent,
+                    input_mode=name,
+                    attempt=attempt + 1,
+                    solve_duration_s=monotonic() - started,
+                    fitting_candidates=len(fit) if independent else None,
+                    source_digest=source_digest(sources),
+                )
+            except (ValueError, OSError, RuntimeError, fits.VerifyError) as exc:
+                errors.append(f"{name}: {exc}")
+    raise AstrometryError("; ".join(errors) or "insufficient ASTAP inputs")
 
 
 def assess_candidate(

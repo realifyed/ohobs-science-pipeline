@@ -2,7 +2,8 @@
 
 | backend | Integration | Verification status here |
 | --- | --- | --- |
-| astrometry_net | Native solve-field executable and local indexes; intended Linux route | Adapter and offline regressions; live Linux/index solving unavailable |
+| astrometry_net | Native solve-field executable and local indexes | Indexed solve on Ubuntu WSL with a copied observatory exposure. |
+| astap | Native local ASTAP executable and star database on Windows, Linux or macOS | Native Windows and Ubuntu WSL candidates on copied observatory FITS. See the [RC3 report](../validation/release-rc3.md). |
 | ansvr | Windows ANSVR bundled Cygwin executable via ansvr_root | Historical Windows commissioning; not re-commissioned in this audit |
 | ansvr_http / local | ANSVR-compatible HTTP service, loopback by default | Offline protocol tests; live service not required by CI |
 | online | Official Nova HTTPS API | Offline tests; no live credential/service claim |
@@ -28,7 +29,38 @@ on the solver host. Omit backend_config to use the external solver's default.
 executable is a PATH lookup name or a usable executable path; use an absolute
 path if it is outside PATH. OSP passes source tables, image dimensions and any
 configured scale/pointing bounds. No raw image upload is needed for local solving.
-Native Linux operation is pending execution with real indexes.
+For native Linux evidence see the [RC3 verification report](../validation/release-rc3.md).
+
+## Local ASTAP
+
+Install ASTAP and a suitable star database. Prefer the headless `astap_cli`
+binary. It can be selected from PATH or by its absolute path. On Windows an
+example configuration is:
+
+```yaml
+astrometry:
+  backend: astap
+  executable: 'C:/Program Files/astap/astap_cli.exe'
+  astap_database_dir: 'C:/Program Files/astap'
+  scale_min: 0.99
+  scale_max: 1.16
+  pointing_radius_deg: 6
+```
+
+Use limits suited to your instrument. Replace the paths with native paths on
+Linux or macOS. ASTAP accepts `astap_fov_deg` as the image **height** in degrees.
+With configured scale limits OSP estimates this height, and otherwise asks
+ASTAP to determine it. An optional `index_manifest` can identify the database
+used for repeatable processing. Probe with `osp astrometry probe --config
+observatory.yaml`. [ASTAP downloads and command-line reference](https://hnsky.org/astap.htm)
+
+OSP renders the fitting centroids into a temporary FITS and leaves the
+held-out stars out of that image. The calibrated or raw image can supply a
+diagnostic fallback if the centroid attempt fails. The fallback cannot
+establish independent source holdout. Both modes use the same WCS geometry
+checks. An accepted WCS also requires an independent reference catalogue and
+documented independence. A reference from the same catalogue lineage as the
+ASTAP database may be useful for diagnostic residuals.
 
 ## Windows ANSVR
 
@@ -111,7 +143,11 @@ describe proper-motion assumptions and omitted effects.
 Supply a local Gaia DR3 ECSV with source_id, ra, dec, pmra, pmdec, ref_epoch
 (degrees, mas/year, TCB Julian years), optionally ruwe and duplicated_source.
 Alternatively enable astrometry.gaia.enabled; network access additionally needs
-gaia.allow_network. Cache queries and digests are recorded. The standalone
+gaia.allow_network. Set `gaia.archive: aip` to explicitly use the
+Gaia@AIP archive instead of the default ESA archive. Cache entries record the
+endpoint, query and file digest. [Gaia@AIP TAP service](https://gaia.aip.de/tap/)
+
+The standalone
 verify command can retrieve a catalogue when Gaia is enabled and networking
 is explicitly allowed. For offline verification supply a local catalogue or
 keep gaia.allow_network false and prepare the cache first.

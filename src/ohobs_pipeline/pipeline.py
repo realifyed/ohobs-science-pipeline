@@ -179,6 +179,8 @@ def _reduce(
         "flat": {"id": flat.id, "sha256": flat.manifest["sha256"]},
         "flat_dark": {"id": fd["flat_dark"], "sha256": fd["flat_dark_sha256"]},
     }
+    if normalization_model := flat.manifest.get("normalization_model"):
+        resolved["flat"]["normalization_model"] = normalization_model
     if events is not None:
         events.emit(
             "calibration_selected", master_ids={name: row["id"] for name, row in resolved.items()}
@@ -365,7 +367,9 @@ def _reduce(
                     "astrometry": "astrometry-net-holdout-v1",
                 },
                 "assumptions": [
-                    "flat scale treated as fixed",
+                    "flat mean scale propagated to first order"
+                    if normalization_model
+                    else "flat scale treated as fixed",
                     "independent calibration samples",
                     "cross-pixel and cross-exposure covariance omitted",
                 ],

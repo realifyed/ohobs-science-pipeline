@@ -34,13 +34,13 @@ options:
 
 ```text
 usage: osp doctor [-h] [--config CONFIG] [--probe]
-                  [--backend {astrometry_net,ansvr,ansvr_http,local,online,auto}]
+                  [--backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}]
 
 options:
   -h, --help            show this help message and exit
   --config CONFIG
   --probe               also probe the configured astrometry backend
-  --backend {astrometry_net,ansvr,ansvr_http,local,online,auto}
+  --backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}
 ```
 
 ## osp config
@@ -174,7 +174,7 @@ options:
 
 ```text
 usage: osp reduce [-h] --config CONFIG
-                  [--astrometry-backend {astrometry_net,ansvr,ansvr_http,local,online,auto}]
+                  [--astrometry-backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}]
                   [--allow-online] [--allow-image-upload] [--dark DARK]
                   [--bias DARK] [--flat FLAT] [--dry-run]
                   [--revision REVISION]
@@ -186,7 +186,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --config CONFIG
-  --astrometry-backend {astrometry_net,ansvr,ansvr_http,local,online,auto}
+  --astrometry-backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}
   --allow-online        authorize this run's Nova submission
   --allow-image-upload  also authorize image pixels when configured
   --dark DARK
@@ -250,19 +250,19 @@ options:
 
 ```text
 usage: osp astrometry probe [-h] --config CONFIG
-                            [--backend {astrometry_net,ansvr,ansvr_http,local,online,auto}]
+                            [--backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}]
 
 options:
   -h, --help            show this help message and exit
   --config CONFIG
-  --backend {astrometry_net,ansvr,ansvr_http,local,online,auto}
+  --backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}
 ```
 
 ## osp astrometry solve
 
 ```text
 usage: osp astrometry solve [-h] --config CONFIG
-                            [--backend {astrometry_net,ansvr,ansvr_http,local,online,auto}]
+                            [--backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}]
                             [--allow-online] [--allow-image-upload]
                             --output OUTPUT [--verify]
                             input
@@ -273,7 +273,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --config CONFIG
-  --backend {astrometry_net,ansvr,ansvr_http,local,online,auto}
+  --backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}
   --allow-online        authorize this run's Nova submission
   --allow-image-upload  also authorize image pixels when configured
   --output OUTPUT
@@ -284,7 +284,7 @@ options:
 
 ```text
 usage: osp astrometry diagnose-raw [-h] --config CONFIG
-                                   [--backend {astrometry_net,ansvr,ansvr_http,local,online,auto}]
+                                   [--backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}]
                                    [--allow-online] [--allow-image-upload]
                                    --output OUTPUT [--sources-only]
                                    input
@@ -295,7 +295,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --config CONFIG
-  --backend {astrometry_net,ansvr,ansvr_http,local,online,auto}
+  --backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}
   --allow-online        authorize this run's Nova submission
   --allow-image-upload  also authorize image pixels when configured
   --output OUTPUT
@@ -358,7 +358,7 @@ options:
 
 ```text
 usage: osp batch [-h] --config CONFIG
-                 [--astrometry-backend {astrometry_net,ansvr,ansvr_http,local,online,auto}]
+                 [--astrometry-backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}]
                  [--allow-online] [--allow-image-upload] [--input INPUT]
                  [--dark DARK] [--flat FLAT] [--revision REVISION] [--dry-run]
                  [directory]
@@ -369,7 +369,7 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --config CONFIG
-  --astrometry-backend {astrometry_net,ansvr,ansvr_http,local,online,auto}
+  --astrometry-backend {astrometry_net,ansvr,ansvr_http,local,online,auto,astap}
   --allow-online        authorize this run's Nova submission
   --allow-image-upload  also authorize image pixels when configured
   --input INPUT

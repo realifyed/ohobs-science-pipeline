@@ -4,17 +4,20 @@ import http.client
 import io
 import math
 import ssl
+import warnings
 from pathlib import Path
 from urllib.parse import urlencode
 
 import numpy as np
 from astropy.io.votable import parse
+from astropy.io.votable.exceptions import W06, VOWarning
 
 from .config import Gaia
 from .integrity import digest, identity, publish_directory, read_json, write_json
 
 HOST = "gea.esac.esa.int"
 PATH = "/tap-server/tap/sync"
+ARCHIVES = {"esa": (HOST, PATH), "aip": ("gaia.aip.de", "/tap/sync")}
 RELEASE = "Gaia DR3"
 COLUMNS = (
     "source_id",
@@ -34,6 +37,7 @@ class GaiaError(ValueError):
 
 
 def _download(adql: str, settings: Gaia) -> bytes:
+    host, path = ARCHIVES[settings.archive]
     payload = urlencode(
         {
             "REQUEST": "doQuery",
@@ -44,11 +48,11 @@ def _download(adql: str, settings: Gaia) -> bytes:
         }
     ).encode("ascii")
     connection = http.client.HTTPSConnection(
-        HOST, timeout=settings.timeout_s, context=ssl.create_default_context()
+        host, timeout=settings.timeout_s, context=ssl.create_default_context()
     )
     try:
         connection.request(
-            "POST", PATH, payload, {"Content-Type": "application/x-www-form-urlencoded"}
+            "POST", path, payload, {"Content-Type": "application/x-www-form-urlencoded"}
         )
         with connection.getresponse() as response:
             if response.status != 200:
@@ -92,7 +96,9 @@ def reference(wcs, shape: tuple[int, int], epoch, settings: Gaia, root: Path) ->
         f"AND POWER(pmra,2)+POWER(pmdec,2) <= {settings.pm_limit_mas_yr**2:.3f} "
         "ORDER BY phot_g_mean_mag, source_id"
     )
-    key = identity({"schema": 1, "endpoint": HOST + PATH, "query": query})
+    host, path = ARCHIVES[settings.archive]
+    endpoint = host + path
+    key = identity({"schema": 1, "endpoint": endpoint, "query": query})
     target = root / key
     cache = target / "reference.ecsv"
     manifest = target / "manifest.json"
@@ -101,10 +107,25 @@ def reference(wcs, shape: tuple[int, int], epoch, settings: Gaia, root: Path) ->
         if not settings.allow_network:
             raise GaiaError("Gaia reference absent from the offline cache; network is disabled")
         payload = _download(query, settings)
+        if payload.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+            raise GaiaError("Gaia TAP returned an HTML page instead of a VOTable")
         if b"<!doctype" in payload.lower() or b"<!entity" in payload.lower():
             raise GaiaError("Gaia VOTable contains disallowed XML declarations")
+        if settings.archive == "aip":
+            # AIP serializes proper motion with a non-VOUnit spelling for mas per year.
+            payload = payload.replace(b'unit="mas.yr**-1"', b'unit="mas/yr"')
         try:
-            document = parse(io.BytesIO(payload), verify="exception")
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", VOWarning)
+                if settings.archive == "aip":
+                    # AIP advertises a nonstandard UCD on source_id. UCD annotations
+                    # do not determine the numeric columns or units used here.
+                    warnings.filterwarnings(
+                        "ignore",
+                        message=r".*Invalid UCD 'meta.id;meta.main;meta.ref'",
+                        category=W06,
+                    )
+                document = parse(io.BytesIO(payload), verify="warn")
             infos = list(document.infos)
             resources = list(document.resources)
             while resources:
@@ -120,7 +141,7 @@ def reference(wcs, shape: tuple[int, int], epoch, settings: Gaia, root: Path) ->
                 raise GaiaError("Gaia TAP returned empty, incomplete, or row-limited data")
         except GaiaError:
             raise
-        except (ValueError, OSError, StopIteration, IndexError) as exc:
+        except (ValueError, OSError, StopIteration, IndexError, VOWarning) as exc:
             raise GaiaError("Gaia TAP returned an invalid VOTable") from exc
         with publish_directory(target) as temporary:
             table[list(COLUMNS)].write(temporary / "reference.ecsv", format="ascii.ecsv")
@@ -129,7 +150,7 @@ def reference(wcs, shape: tuple[int, int], epoch, settings: Gaia, root: Path) ->
                 {
                     "id": key,
                     "release": RELEASE,
-                    "endpoint": "https://" + HOST + PATH,
+                    "endpoint": "https://" + endpoint,
                     "query": query,
                     "center_ra_deg": ra,
                     "center_dec_deg": dec,

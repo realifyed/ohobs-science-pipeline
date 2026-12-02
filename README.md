@@ -8,10 +8,10 @@ correction rather than image stretching or artistic astrophotography processing.
 
 ## Status
 
-**0.1.0rc2 is a scientific software pre-release.** Package metadata requires
-Python 3.11 or later. Local verification used Windows with CPython 3.14.7.
-See the [verification record](docs/validation/repository-improvements.md) for
-platform coverage and [scientific limitations](docs/science/assumptions-and-limitations.md).
+**0.1.0rc3 is a scientific software pre-release.** Package metadata requires
+Python 3.11 or later. The RC3 verification covers Windows and native Ubuntu
+under WSL 2. Read the [RC3 verification report](docs/validation/release-rc3.md)
+for platform and instrument-specific results.
 
 ## Capabilities
 
@@ -19,7 +19,7 @@ platform coverage and [scientific limitations](docs/science/assumptions-and-limi
 - Matched dark, flat-dark and flat masters; evidence-gated bias-only calibration.
 - Marginal pixel uncertainties, DQ masks and immutable provenance.
 - Source detection, PSF fitting, background and image-quality measurements.
-- Native Astrometry.net, Windows ANSVR and authorized online Nova solving,
+- Native Astrometry.net, cross-platform ASTAP, Windows ANSVR and authorized online Nova solving,
   with independent Gaia checks before accepting WCS.
 - Persistent batch jobs, restart recovery, integrity checks, JSON and HTML reports.
 - Command-line and Python interfaces; optional diagnostic plots.
@@ -43,7 +43,7 @@ py -m venv .venv
 .\.venv\Scripts\osp.exe doctor
 ```
 
-Linux Bash (execution pending):
+Linux Bash (tested on Ubuntu in WSL 2):
 
 ```bash
 python3 -m venv .venv
@@ -88,8 +88,10 @@ explains measured detector parameters and metadata. A separate
 ## Scientific products
 
 Products contain calibrated `SCI`, one-sigma marginal `ERR`, and bitwise `DQ`
-extensions. Unknown ADU gain makes uncertainty unavailable. Covariance and
-flat normalization uncertainty are not fully represented. Only independently
+extensions. Unknown ADU gain makes uncertainty unavailable. The optional
+`mean_covariance` flat normalization propagates a shared mean-scale term
+and saves its covariance factors. General detector, cross-exposure and
+resampling covariance remain outside the error model. Only independently
 verified WCS enters science FITS; solver candidates remain diagnostic.
 JSON provenance and stage reports preserve outcomes. See [data products](docs/user-guide/data-products.md).
 
@@ -115,6 +117,6 @@ and [contributing](CONTRIBUTING.md).
 ## License and citation
 
 OSP uses [BSD-3-Clause](LICENSE). Cite Open Horizon Observatory,
-*OHOBS Science Pipeline*, version 0.1.0rc2, using [CITATION.cff](CITATION.cff).
+*OHOBS Science Pipeline*, version 0.1.0rc3, using [CITATION.cff](CITATION.cff).
 No DOI or PyPI publication is asserted. See [security reporting](SECURITY.md)
 and the [code of conduct](CODE_OF_CONDUCT.md).
