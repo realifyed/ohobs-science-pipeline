@@ -52,7 +52,7 @@ py -m venv .venv
 .\.venv\Scripts\osp.exe doctor
 ```
 
-Linux Bash (tested on Ubuntu in WSL 2):
+Linux Bash:
 
 ```bash
 python3 -m venv .venv
